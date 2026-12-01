@@ -580,6 +580,41 @@ export function ParamPanel({
                     <option value="-1">-1 (越小越好)</option>
                   </SelectNative>
                 </div>
+                <div className="space-y-1">
+                  <Label htmlFor="param-fcombine">多因子合成</Label>
+                  <SelectNative
+                    id="param-fcombine"
+                    value={draft.factor_combine}
+                    onChange={(e) => setField("factor_combine", e.target.value)}
+                  >
+                    <option value="">默认 ({defaults.factor_combine})</option>
+                    <option value="none">none</option>
+                    <option value="equal_zscore">equal_zscore</option>
+                    <option value="equal_rank">equal_rank</option>
+                  </SelectNative>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="param-fcomb-ratio">合成最小比例</Label>
+                  <Input
+                    id="param-fcomb-ratio"
+                    value={draft.factor_combine_min_ratio}
+                    onChange={(e) => setField("factor_combine_min_ratio", e.target.value)}
+                    placeholder={`默认: ${defaults.factor_combine_min_ratio}`}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="param-fdisc">离散调仓周期</Label>
+                  <Input
+                    id="param-fdisc"
+                    value={draft.factor_discrete_rebalance}
+                    onChange={(e) => setField("factor_discrete_rebalance", e.target.value)}
+                    placeholder={
+                      defaults.factor_discrete_rebalance
+                        ? `默认: ${defaults.factor_discrete_rebalance}`
+                        : "如 20 或 month"
+                    }
+                  />
+                </div>
                 <div className="flex items-center gap-2 pt-5">
                   <Switch
                     id="param-f-ind"

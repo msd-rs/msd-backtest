@@ -521,6 +521,7 @@ def write_factor_result(
   q_rows = []
   annual_rows = []
   industry_rows = []
+  discrete_monthly_rows = []
   daily_frames: list[pl.DataFrame] = []
   max_q = max((r.quantiles for r in reports), default=5)
 
@@ -534,6 +535,10 @@ def write_factor_result(
       "n_objs": int(r.n_objs),
       "expression": r.expression,
     })
+
+    if r.discrete_rebalance is not None:
+      for mrow in r.discrete_rebalance.monthly_records:
+        discrete_monthly_rows.append({"factor": r.name, **mrow})
 
     for p in r.periods:
       ic_rows.append({"factor": r.name, **r.ic_summaries[p].to_dict()})
@@ -663,6 +668,23 @@ def write_factor_result(
   tbl_q = _write_parquet(df_q, out_dir / "quantiles.parquet")
   tbl_ann = _write_parquet(df_ann, out_dir / "annual.parquet")
   tbl_ind = _write_parquet(df_ind, out_dir / "industry.parquet")
+  df_disc = pl.DataFrame(
+    discrete_monthly_rows,
+    schema={
+      "factor": pl.Utf8,
+      "month": pl.Utf8,
+      "bars": pl.Int64,
+      "top_ret": pl.Float64,
+      "market_ret": pl.Float64,
+      "excess_mkt_ret": pl.Float64,
+      "benchmark_ret": pl.Float64,
+      "excess_bench_ret": pl.Float64,
+      "turnover": pl.Float64,
+      "top_nav": pl.Float64,
+      "excess_mkt_nav": pl.Float64,
+    },
+  )
+  tbl_disc = _write_parquet(df_disc, out_dir / "discrete_monthly.parquet")
 
   prim_rep = reports[0]
   factor_details = []
@@ -687,6 +709,12 @@ def write_factor_result(
       "turnover": r.turnover,
       "holdout": r.holdout_breakdown,
       "diagnostics": r.diagnostics,
+      "combine_meta": r.combine_meta,
+      "discrete_rebalance": (
+        r.discrete_rebalance.to_dict(include_series=False)
+        if r.discrete_rebalance is not None
+        else None
+      ),
       "monotonicities": {
         str(p): float(r.quantile_analyses[p].monotonicity) for p in r.periods
       },
@@ -706,6 +734,8 @@ def write_factor_result(
       "factor_names": [r.name for r in reports],
       "factors": factor_details,
       "correlation_matrix": corr_matrix,
+      "combine_meta": report.combine_meta if isinstance(report, MultiFactorReport) else report.combine_meta,
+      "composite_name": report.composite_name if isinstance(report, MultiFactorReport) else None,
       "elapsed": float(elapsed),
     },
     "tables": {
@@ -714,6 +744,7 @@ def write_factor_result(
       "quantiles": tbl_q,
       "annual": tbl_ann,
       "industry": tbl_ind,
+      "discrete_monthly": tbl_disc,
     },
     "curves": {
       "factor_daily": {

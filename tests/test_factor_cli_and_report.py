@@ -163,3 +163,82 @@ def test_factor_cli_list_ops_and_mocked_e2e(monkeypatch, tmp_path, capsys):
 
   # Verify top-level mbt export
   assert hasattr(mbt, "Factor") and hasattr(mbt, "ExpressionFactor") and hasattr(mbt, "factor")
+
+
+def test_multi_factor_combine_and_discrete_rebalance_e2e_and_exports(monkeypatch, tmp_path, capsys):
+  dp, objs = _make_dp_with_benchmark(n_stocks=15, bars=120, seed=21)
+  full_panel = dp.to_panel()
+  stock_panel = full_panel.slice(0, full_panel.bars, objs=full_panel.objs[1:])
+  bench_close = full_panel.column("close")[0, :]
+  bench_open = full_panel.column("open")[0, :]
+
+  fac = load_factor("strategy/demo_factor.py", {"rev_window": 10, "mom_window": 20})
+  rep = evaluate_panel(
+    fac,
+    stock_panel,
+    periods=(1, 5),
+    primary_period=5,
+    quantiles=3,
+    warmup_bars=25,
+    cost_bps=10.0,
+    benchmark_name="SH000300",
+    benchmark_close=bench_close,
+    benchmark_open=bench_open,
+    combine="equal_zscore",
+    combine_min_ratio=0.5,
+    discrete_rebalance=20,
+  )
+  assert isinstance(rep, MultiFactorReport)
+  assert rep.composite_name == "composite_equal_zscore"
+  assert rep.combine_meta is not None
+  assert any(r.name == "composite_equal_zscore" for r in rep.reports)
+  comp_rep = next(r for r in rep.reports if r.name == "composite_equal_zscore")
+  assert comp_rep.diagnostics["causality_check"]["status"] == "PASS"
+  assert comp_rep.discrete_rebalance is not None
+  assert "composite_equal_zscore" in rep.correlation_matrix
+
+  md = rep.to_markdown()
+  assert "Composite Pool" in md
+  assert "Discrete Rebalance" in md
+  assert "Rex_ann" in md
+  assert "SR_month" in md
+  assert "Turnover_month" in md
+  assert "MaxDD_month" in md
+
+  for ext in ("json", "md", "xlsx", "png"):
+    out_file = tmp_path / f"comb_report.{ext}"
+    export_report(rep, str(out_file))
+    assert out_file.is_file() and out_file.stat().st_size > 0
+
+  # Single-factor --combine must fail fast
+  from mbt.factor import ExpressionFactor
+
+  with pytest.raises(ValueError, match="at least 2 factors"):
+    evaluate_panel(
+      ExpressionFactor("f003 / raw_close", name="single_bp"),
+      stock_panel,
+      warmup_bars=5,
+      combine="equal_zscore",
+    )
+
+  # CLI end-to-end with --combine and --discrete-rebalance
+  import mbt.run.msd as run_msd_mod
+
+  monkeypatch.setattr(run_msd_mod, "load_data", lambda *args, **kwargs: (dp, objs))
+  rc = factor_cli_main([
+    "-E", "bp=f003 / raw_close",
+    "-E", "mom5=ts_delta(close, 5) / ts_delay(close, 5)",
+    "-s", *objs[1:],
+    "-b", "2024-01-21",
+    "-e", "2024-04-30",
+    "--periods", "1,5",
+    "--quantiles", "3",
+    "--combine", "equal_zscore",
+    "--combine-min-ratio", "0.5",
+    "--discrete-rebalance", "month",
+    "-S",
+  ])
+  assert rc == 0
+  cli_md = capsys.readouterr().out
+  assert "composite_equal_zscore" in cli_md
+  assert "Discrete Rebalance" in cli_md

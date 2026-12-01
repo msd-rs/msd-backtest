@@ -13,7 +13,7 @@ import numpy as np
 import orjson
 import polars as pl
 
-from mbt.factor.metrics import ICSummary, QuantileAnalysis
+from mbt.factor.metrics import DiscreteRebalanceAnalysis, ICSummary, QuantileAnalysis
 
 logger = logging.getLogger("factor")
 
@@ -91,6 +91,8 @@ class FactorReport:
   diagnostics: dict[str, Any]
   expression: str = ""
   author: str = ""
+  discrete_rebalance: DiscreteRebalanceAnalysis | None = None
+  combine_meta: dict[str, Any] | None = None
 
   @property
   def primary_ic(self) -> ICSummary:
@@ -105,7 +107,7 @@ class FactorReport:
     ic = self.primary_ic
     qa = self.primary_quantile
     hl = self.turnover.get("half_life_days")
-    return {
+    row: dict[str, Any] = {
       "factor": self.name,
       "period": self.primary_period,
       "rank_ic_mean": ic.rank_ic_mean,
@@ -122,6 +124,13 @@ class FactorReport:
       "mktcap_corr": self.diagnostics.get("mktcap_corr"),
       "causality": self.diagnostics.get("causality_check", {}).get("status", "UNKNOWN"),
     }
+    if self.discrete_rebalance is not None:
+      dr = self.discrete_rebalance
+      row["discrete_rex_ann"] = dr.excess_market.ann_return
+      row["discrete_sr_month"] = dr.excess_market.monthly_sharpe
+      row["discrete_turnover_month"] = dr.monthly_turnover
+      row["discrete_max_dd_month"] = dr.excess_market.monthly_max_drawdown
+    return row
 
   def to_dict(self, include_series: bool = True) -> dict[str, Any]:
     """Serialize the report to a JSON-compatible dictionary."""
@@ -157,6 +166,10 @@ class FactorReport:
       "industry_breakdown": self.industry_breakdown,
       "diagnostics": self.diagnostics,
     }
+    if self.combine_meta is not None:
+      payload["combine_meta"] = self.combine_meta
+    if self.discrete_rebalance is not None:
+      payload["discrete_rebalance"] = self.discrete_rebalance.to_dict(include_series=include_series)
     if include_series:
       payload["dates"] = _date_strings(self.dates)
       payload["ic_series"] = {str(p): s.tolist() for p, s in self.ic_series.items()}
@@ -182,6 +195,14 @@ class FactorReport:
     )
     if self.expression:
       lines.append(f"- **Expression**: `{self.expression}`")
+    if self.combine_meta:
+      cm = self.combine_meta
+      lines.append(
+        f"- **Composite Pipeline**: `{cm.get('pipeline', '')}` "
+        f"(constituents: `{cm.get('n_constituents', 0)}`, "
+        f"min_valid: `{cm.get('min_valid_factors', 0)}`, "
+        f"avg_contributing: `{_fmt_num(cm.get('avg_contributing_factors'), 2)}`)"
+      )
     lines.append("")
 
     # 1. Multi-period IC / RankIC table
@@ -298,7 +319,67 @@ class FactorReport:
         )
       lines.append("")
 
-    # 7. Coverage & Diagnostics
+    # 7. Discrete Periodic Rebalance & Monthly Performance (optional)
+    if self.discrete_rebalance is not None:
+      dr = self.discrete_rebalance
+      lines.append(
+        f"## 7. Discrete Rebalance & Monthly Performance (`{dr.rebalance_spec}`, "
+        f"{dr.n_rebalances} rebalances, {dr.n_months} months)"
+      )
+      lines.append(
+        f"- **Turnover_month**: `{_fmt_pct(dr.monthly_turnover, 2)}` | "
+        f"**Avg Rebalance Turnover**: `{_fmt_pct(dr.avg_rebalance_turnover, 2)}` | "
+        f"**Cost**: `{dr.cost_bps:g}bp`"
+      )
+      lines.append(
+        "| Portfolio | Rex_ann / R_ann | Ann Vol | SR_month | MaxDD_month | Win Rate | Total Ret | SR_daily | MaxDD_daily |"
+      )
+      lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+      dr_rows = [dr.excess_market, dr.top]
+      if dr.excess_benchmark is not None:
+        dr_rows.append(dr.excess_benchmark)
+      for dm in dr_rows:
+        lines.append(
+          f"| **{dm.label}** | **{_fmt_pct(dm.ann_return)}** | {_fmt_pct(dm.ann_vol)} | "
+          f"**{_fmt_num(dm.monthly_sharpe, 2)}** | {_fmt_pct(dm.monthly_max_drawdown)} | "
+          f"{_fmt_pct(dm.monthly_win_rate, 1)} | {_fmt_pct(dm.total_return)} | "
+          f"{_fmt_num(dm.daily_sharpe, 2)} | {_fmt_pct(dm.daily_max_drawdown)} |"
+        )
+      if dr.phase_robustness:
+        pr = dr.phase_robustness
+        lines.append(
+          f"- **Phase Robustness ({pr['n_phases']} offsets, Top-Mkt)**: "
+          f"`Rex_ann` mean `{_fmt_pct(pr['rex_ann']['mean'])}` "
+          f"[{_fmt_pct(pr['rex_ann']['min'])} ~ {_fmt_pct(pr['rex_ann']['max'])}] | "
+          f"`SR_month` mean `{_fmt_num(pr['sr_month']['mean'], 2)}` "
+          f"[{_fmt_num(pr['sr_month']['min'], 2)} ~ {_fmt_num(pr['sr_month']['max'], 2)}] | "
+          f"`MaxDD_month` mean `{_fmt_pct(pr['max_dd_month']['mean'])}` | "
+          f"`Turnover_month` mean `{_fmt_pct(pr['turnover_month']['mean'], 2)}`"
+        )
+      if dr.monthly_records:
+        lines.append("")
+        lines.append("| Month | Bars | Top Ret | Mkt Ret | Excess (Top-Mkt) | Turnover_month | Excess NAV |")
+        lines.append("|---|---:|---:|---:|---:|---:|---:|")
+        m_rows = dr.monthly_records
+        if len(m_rows) > 18:
+          m_show = m_rows[:6] + m_rows[-12:]
+        else:
+          m_show = m_rows
+        for mr in m_show:
+          lines.append(
+            f"| {mr['month']} | {mr['bars']} | {_fmt_pct(mr['top_ret'])} | "
+            f"{_fmt_pct(mr['market_ret'])} | {_fmt_pct(mr['excess_mkt_ret'])} | "
+            f"{_fmt_pct(mr['turnover'], 2)} | {_fmt_num(mr['excess_mkt_nav'], 4)} |"
+          )
+      lines.append("")
+      lines.append(
+        "> Note: Discrete rebalance simulation is a vectorized fast approximation "
+        "(excludes 100-share lot sizing, cash remainder, and limit-down sell lock). "
+        "Run `mbt.run -p` for production portfolio backtesting."
+      )
+      lines.append("")
+
+    # 8. Coverage & Diagnostics
     diag = self.diagnostics
     lines.append("## Diagnostics & Health Checks")
     mktcap_corr = diag.get("mktcap_corr")
@@ -328,6 +409,8 @@ class MultiFactorReport:
   reports: list[FactorReport]
   correlation_matrix: dict[str, dict[str, float]]
   primary_period: int
+  combine_meta: dict[str, Any] | None = None
+  composite_name: str | None = None
 
   def ranked_reports(self) -> list[FactorReport]:
     """Return reports sorted descending by absolute primary RankICIR."""
@@ -339,17 +422,28 @@ class MultiFactorReport:
 
   def to_dict(self, include_series: bool = True) -> dict[str, Any]:
     ranked = self.ranked_reports()
-    return _sanitize_json({
+    payload: dict[str, Any] = {
       "primary_period": self.primary_period,
       "leaderboard": [r.summary_row() for r in ranked],
       "correlation_matrix": self.correlation_matrix,
       "factors": {r.name: r.to_dict(include_series=include_series) for r in self.reports},
-    })
+    }
+    if self.combine_meta is not None:
+      payload["combine_meta"] = self.combine_meta
+    if self.composite_name is not None:
+      payload["composite_name"] = self.composite_name
+    return _sanitize_json(payload)
 
   def to_markdown(self) -> str:
     ranked = self.ranked_reports()
     lines: list[str] = []
     lines.append(f"# Multi-Factor Evaluation Summary ({len(ranked)} Factors, Primary Horizon: {self.primary_period}d)")
+    if self.combine_meta and self.composite_name:
+      cm = self.combine_meta
+      lines.append(
+        f"- **Composite Pool**: `{self.composite_name}` | **Pipeline**: `{cm.get('pipeline', '')}` | "
+        f"**Avg Contributing**: `{_fmt_num(cm.get('avg_contributing_factors'), 2)}/{cm.get('n_constituents', 0)}`"
+      )
     lines.append("")
     lines.append("## 1. Factor Leaderboard (Sorted by |RankICIR|)")
     lines.append(
@@ -359,14 +453,34 @@ class MultiFactorReport:
     lines.append("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for idx, r in enumerate(ranked, 1):
       row = r.summary_row()
+      mark = " (Composite)" if self.composite_name and r.name == self.composite_name else ""
       lines.append(
-        f"| {idx} | `{row['factor']}` | {_fmt_num(row['rank_ic_mean'], 4)} | "
+        f"| {idx} | `{row['factor']}`{mark} | {_fmt_num(row['rank_ic_mean'], 4)} | "
         f"{_fmt_num(row['rank_icir'], 3)} | {_fmt_num(row['nw_t_stat'], 2)} | "
         f"{_fmt_pct(row['top_ann_excess'])} | {_fmt_pct(row['ls_ann_return'])} | "
         f"{_fmt_num(row['monotonicity'], 3)} | {_fmt_pct(row['top_daily_turnover'], 2)} | "
         f"{_fmt_pct(row['avg_coverage'], 1)} | {_fmt_num(row['mktcap_corr'], 3)} |"
       )
     lines.append("")
+
+    # Discrete rebalance summary across factors (when enabled)
+    disc_reports = [r for r in ranked if r.discrete_rebalance is not None]
+    if disc_reports:
+      spec0 = disc_reports[0].discrete_rebalance.rebalance_spec  # type: ignore[union-attr]
+      lines.append(f"## Discrete Rebalance Monthly Summary (`{spec0}`)")
+      lines.append("| Factor | Rex_ann (Top-Mkt) | SR_month | Turnover_month | MaxDD_month | Win Rate |")
+      lines.append("|---|---:|---:|---:|---:|---:|")
+      for r in disc_reports:
+        dr = r.discrete_rebalance
+        assert dr is not None
+        em = dr.excess_market
+        mark = " (Composite)" if self.composite_name and r.name == self.composite_name else ""
+        lines.append(
+          f"| `{r.name}`{mark} | **{_fmt_pct(em.ann_return)}** | "
+          f"**{_fmt_num(em.monthly_sharpe, 2)}** | {_fmt_pct(dr.monthly_turnover, 2)} | "
+          f"{_fmt_pct(em.monthly_max_drawdown)} | {_fmt_pct(em.monthly_win_rate, 1)} |"
+        )
+      lines.append("")
 
     # Pairwise correlation matrix
     if len(ranked) > 1 and self.correlation_matrix:
@@ -384,8 +498,17 @@ class MultiFactorReport:
         lines.append(f"| `{ni}` | " + " | ".join(vals) + " |")
       lines.append("")
 
-    # Detailed sections: show all if <= 3 factors, otherwise show top factor detail
-    detail_reports = ranked if len(ranked) <= 3 else ranked[:1]
+    # Detailed sections: show all if <= 3 factors, otherwise show composite (if present) + top factor
+    if len(ranked) <= 3:
+      detail_reports = ranked
+    else:
+      detail_reports = []
+      if self.composite_name:
+        comp_rep = next((r for r in ranked if r.name == self.composite_name), None)
+        if comp_rep is not None:
+          detail_reports.append(comp_rep)
+      if ranked[0] not in detail_reports:
+        detail_reports.append(ranked[0])
     for r in detail_reports:
       lines.append("---")
       lines.append("")
@@ -463,6 +586,10 @@ def export_report(
       pl.DataFrame(primary_rep.annual_breakdown).write_excel(workbook=wb, worksheet="annual")
     if primary_rep.industry_breakdown:
       pl.DataFrame(primary_rep.industry_breakdown).write_excel(workbook=wb, worksheet="industry")
+    if primary_rep.discrete_rebalance is not None and primary_rep.discrete_rebalance.monthly_records:
+      pl.DataFrame(primary_rep.discrete_rebalance.monthly_records).write_excel(
+        workbook=wb, worksheet="discrete_monthly"
+      )
     wb.close()
   elif ext == "png":
     from mbt.factor.overview import render_factor_overview

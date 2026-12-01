@@ -187,6 +187,25 @@ def build_parser() -> argparse.ArgumentParser:
     help="Comma-separated neutralization factors: 'none', 'industry', 'mktcap', or 'industry,mktcap'",
   )
   parser.add_argument(
+    "--combine",
+    type=str,
+    choices=["none", "equal_zscore", "equal_rank"],
+    default="none",
+    help="Combine multiple factors into an equal-weight composite pool ('none', 'equal_zscore', 'equal_rank')",
+  )
+  parser.add_argument(
+    "--combine-min-ratio",
+    type=float,
+    default=0.5,
+    help="Minimum fraction of constituent factors required per stock/bar when --combine is enabled (default: 0.5)",
+  )
+  parser.add_argument(
+    "--discrete-rebalance",
+    type=str,
+    default=None,
+    help="Discrete periodic rebalance interval in trading bars (e.g. '20') or 'month' for monthly report",
+  )
+  parser.add_argument(
     "--cost-bps",
     type=float,
     default=0.0,
@@ -385,6 +404,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     min_obs=args.min_obs,
     by_industry=bool(args.by_industry),
     industry_category=args.industry_category,
+    combine=args.combine,
+    combine_min_ratio=args.combine_min_ratio,
+    discrete_rebalance=args.discrete_rebalance,
   )
 
   if args.output:

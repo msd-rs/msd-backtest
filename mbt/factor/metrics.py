@@ -98,6 +98,74 @@ class QuantileAnalysis:
     return d
 
 
+@dataclasses.dataclass
+class DiscretePortfolioMetrics:
+  """Monthly and daily risk-return metrics for a discrete-rebalanced portfolio."""
+
+  label: str
+  ann_return: float
+  ann_vol: float
+  monthly_sharpe: float
+  monthly_max_drawdown: float
+  monthly_win_rate: float
+  total_return: float
+  daily_ann_return: float
+  daily_sharpe: float
+  daily_max_drawdown: float
+
+  def to_dict(self) -> dict[str, Any]:
+    return dataclasses.asdict(self)
+
+
+@dataclasses.dataclass
+class DiscreteRebalanceAnalysis:
+  """Discrete fixed-period or monthly rebalance evaluation with monthly reporting."""
+
+  rebalance_spec: str
+  rebalance_period: int | None
+  n_quantiles: int
+  cost_bps: float
+  n_rebalances: int
+  n_months: int
+  monthly_turnover: float
+  avg_rebalance_turnover: float
+  top: DiscretePortfolioMetrics
+  excess_market: DiscretePortfolioMetrics
+  excess_benchmark: DiscretePortfolioMetrics | None
+  monthly_records: list[dict[str, Any]]
+  phase_robustness: dict[str, Any] | None
+  top_nav: np.ndarray
+  market_nav: np.ndarray
+  excess_market_nav: np.ndarray
+  benchmark_nav: np.ndarray | None
+
+  def to_dict(self, include_series: bool = False) -> dict[str, Any]:
+    d: dict[str, Any] = {
+      "rebalance_spec": self.rebalance_spec,
+      "rebalance_period": self.rebalance_period,
+      "n_quantiles": self.n_quantiles,
+      "cost_bps": self.cost_bps,
+      "n_rebalances": self.n_rebalances,
+      "n_months": self.n_months,
+      "monthly_turnover": self.monthly_turnover,
+      "avg_rebalance_turnover": self.avg_rebalance_turnover,
+      "top": self.top.to_dict(),
+      "excess_market": self.excess_market.to_dict(),
+      "excess_benchmark": (
+        self.excess_benchmark.to_dict() if self.excess_benchmark is not None else None
+      ),
+      "monthly_records": self.monthly_records,
+      "phase_robustness": self.phase_robustness,
+    }
+    if include_series:
+      d["top_nav"] = self.top_nav.tolist()
+      d["market_nav"] = self.market_nav.tolist()
+      d["excess_market_nav"] = self.excess_market_nav.tolist()
+      if self.benchmark_nav is not None:
+        d["benchmark_nav"] = self.benchmark_nav.tolist()
+    return d
+
+
 def compute_ic_series(
   factor: np.ndarray,
   fwd_ret: np.ndarray,
@@ -756,3 +824,433 @@ def compute_factor_correlation_matrix(
     ni: {nj: float(corr_arr[i, j]) for j, nj in enumerate(names)}
     for i, ni in enumerate(names)
   }
+
+
+def parse_discrete_rebalance(spec: int | str | None) -> int | str | None:
+  """Parse ``discrete_rebalance`` specification into positive int bars, ``"month"``, or ``None``.
+
+  Raises:
+    ValueError: On non-positive integers, booleans, or unrecognized strings.
+  """
+  if spec is None:
+    return None
+  if isinstance(spec, bool):
+    raise ValueError(f"Invalid discrete_rebalance value {spec!r}: expected positive int or 'month'.")
+  if isinstance(spec, (int, np.integer)):
+    val = int(spec)
+    if val <= 0:
+      raise ValueError(f"discrete_rebalance must be >= 1, got {val}.")
+    return val
+  if isinstance(spec, str):
+    s = spec.strip().lower()
+    if s in ("", "none"):
+      return None
+    if s in ("month", "monthly"):
+      return "month"
+    if s.isdigit():
+      val = int(s)
+      if val <= 0:
+        raise ValueError(f"discrete_rebalance must be >= 1, got {val}.")
+      return val
+    raise ValueError(
+      f"Invalid discrete_rebalance {spec!r}. Expected a positive integer (e.g. '20') or 'month'."
+    )
+  raise ValueError(
+    f"Invalid discrete_rebalance type {type(spec).__name__}: expected int, str, or None."
+  )
+
+
+def _build_rebalance_bars(
+  dates: np.ndarray,
+  mode: int | str,
+  *,
+  offset: int = 0,
+) -> np.ndarray:
+  """Return sorted signal bar indices where portfolio rebalancing is triggered."""
+  bars = len(dates)
+  if bars == 0:
+    return np.empty(0, dtype=np.int64)
+  if mode == "month":
+    ym = [str(d)[:7] for d in dates]
+    sig_bars = [0]
+    for i in range(bars - 1):
+      if ym[i] != ym[i + 1]:
+        sig_bars.append(i)
+    return np.array(sorted(set(sig_bars)), dtype=np.int64)
+  step = int(mode)
+  off = int(offset) % step
+  return np.arange(off, bars, step, dtype=np.int64)
+
+
+def _discrete_metrics_from_returns(
+  monthly_rets: np.ndarray,
+  daily_rets: np.ndarray,
+  *,
+  label: str,
+) -> DiscretePortfolioMetrics:
+  """Compute monthly-compounded and daily reference risk-return metrics."""
+  daily_qm, _ = _portfolio_stats_from_daily(daily_rets, label=label, mean_period_ret=0.0)
+  m_valid = monthly_rets[np.isfinite(monthly_rets)]
+  n_m = len(m_valid)
+  if n_m == 0:
+    return DiscretePortfolioMetrics(
+      label=label,
+      ann_return=0.0,
+      ann_vol=0.0,
+      monthly_sharpe=0.0,
+      monthly_max_drawdown=0.0,
+      monthly_win_rate=0.0,
+      total_return=0.0,
+      daily_ann_return=daily_qm.ann_return,
+      daily_sharpe=daily_qm.sharpe,
+      daily_max_drawdown=daily_qm.max_drawdown,
+    )
+
+  m_clipped = np.maximum(m_valid, -0.9999)
+  m_nav = np.cumprod(1.0 + m_clipped)
+  total_ret = float(m_nav[-1] - 1.0)
+  years = n_m / 12.0
+  ann_ret = float(m_nav[-1] ** (1.0 / years) - 1.0) if (years > 0.0 and m_nav[-1] > 0.0) else -1.0
+
+  m_std = float(np.std(m_valid, ddof=1)) if n_m > 1 else 0.0
+  ann_vol = m_std * float(np.sqrt(12.0))
+  m_mean = float(np.mean(m_valid))
+  sr_month = (m_mean / m_std) * float(np.sqrt(12.0)) if m_std > 1e-12 else 0.0
+
+  running_max = np.maximum.accumulate(np.concatenate(([1.0], m_nav)))[1:]
+  dd = m_nav / running_max - 1.0
+  max_dd_month = float(np.min(dd)) if len(dd) > 0 else 0.0
+  win_rate = float(np.mean(m_valid > 0.0))
+
+  return DiscretePortfolioMetrics(
+    label=label,
+    ann_return=ann_ret,
+    ann_vol=ann_vol,
+    monthly_sharpe=sr_month,
+    monthly_max_drawdown=max_dd_month,
+    monthly_win_rate=win_rate,
+    total_return=total_ret,
+    daily_ann_return=daily_qm.ann_return,
+    daily_sharpe=daily_qm.sharpe,
+    daily_max_drawdown=daily_qm.max_drawdown,
+  )
+
+
+def _simulate_discrete_path(
+  dates: np.ndarray,
+  bins_arr: np.ndarray,
+  fwd_set: ForwardReturnSet,
+  rebal_signal_bars: np.ndarray,
+  *,
+  n_quantiles: int,
+  cost_bps: float,
+  benchmark_daily_ret: np.ndarray | None,
+) -> dict[str, Any]:
+  """Simulate a single discrete buy-and-hold path with exact rebalance turnover & cost."""
+  n_objs, bars = bins_arr.shape
+  buy_mask = fwd_set.buy_mask
+  if fwd_set.entry in ("next_open", "open_close"):
+    entry_ok_at_s = np.zeros((n_objs, bars), dtype=bool)
+    if bars > 1:
+      entry_ok_at_s[:, :-1] = buy_mask[:, 1:]
+  else:
+    entry_ok_at_s = buy_mask
+
+  entry_lag = int(fwd_set.entry_lag)
+  valid_signals = [int(s) for s in rebal_signal_bars if 0 <= int(s) + entry_lag < bars]
+
+  top_daily = np.full(bars, np.nan, dtype=np.float64)
+  mkt_daily = np.full(bars, np.nan, dtype=np.float64)
+  rebal_turn_bar = np.zeros(bars, dtype=np.float64)
+  rebal_turnovers: list[float] = []
+
+  w_prev_top: np.ndarray | None = None
+  w_prev_mkt: np.ndarray | None = None
+
+  for k, s_k in enumerate(valid_signals):
+    d_start = s_k + entry_lag
+    d_end = (valid_signals[k + 1] + entry_lag - 1) if k + 1 < len(valid_signals) else (bars - 1)
+    if d_start > d_end:
+      continue
+
+    top_mask = (bins_arr[:, s_k] == float(n_quantiles - 1)) & entry_ok_at_s[:, s_k]
+    top_cnt = int(np.sum(top_mask))
+    w_target_top = (
+      np.where(top_mask, 1.0 / float(top_cnt), 0.0) if top_cnt > 0 else None
+    )
+
+    mkt_mask = np.isfinite(bins_arr[:, s_k]) & entry_ok_at_s[:, s_k]
+    mkt_cnt = int(np.sum(mkt_mask))
+    w_target_mkt = (
+      np.where(mkt_mask, 1.0 / float(mkt_cnt), 0.0) if mkt_cnt > 0 else None
+    )
+
+    turn_top = 0.0
+    if k >= 1:
+      if w_prev_top is not None and w_target_top is not None:
+        turn_top = 0.5 * float(np.sum(np.abs(w_target_top - w_prev_top)))
+      elif w_prev_top is not None and w_target_top is None:
+        turn_top = 0.5
+      elif w_prev_top is None and w_target_top is not None:
+        turn_top = 0.5
+      rebal_turn_bar[d_start] += turn_top
+      rebal_turnovers.append(turn_top)
+
+    w_top = w_target_top.copy() if w_target_top is not None else None
+    w_mkt = w_target_mkt.copy() if w_target_mkt is not None else None
+
+    for d in range(d_start, d_end + 1):
+      r_vec = fwd_set.step_first[:, d] if d == d_start else fwd_set.step_cont[:, d]
+      r_fin = np.isfinite(r_vec)
+      r_clean = np.where(r_fin, np.maximum(r_vec, -0.9999), 0.0)
+
+      if w_top is not None and np.any(r_fin & (w_top > 0.0)):
+        port_ret = float(np.dot(w_top, r_clean))
+        if d == d_start and k >= 1 and cost_bps > 0.0:
+          port_ret -= 2.0 * turn_top * float(cost_bps) * 1e-4
+        top_daily[d] = port_ret
+        w_new = w_top * (1.0 + r_clean)
+        w_sum = float(np.sum(w_new))
+        w_top = (w_new / w_sum) if w_sum > 1e-12 else None
+
+      if w_mkt is not None and np.any(r_fin & (w_mkt > 0.0)):
+        mkt_ret = float(np.dot(w_mkt, r_clean))
+        mkt_daily[d] = mkt_ret
+        w_m_new = w_mkt * (1.0 + r_clean)
+        w_m_sum = float(np.sum(w_m_new))
+        w_mkt = (w_m_new / w_m_sum) if w_m_sum > 1e-12 else None
+
+    w_prev_top = w_top
+    w_prev_mkt = w_mkt
+
+  ex_mkt_daily = np.where(
+    np.isfinite(top_daily) & np.isfinite(mkt_daily),
+    top_daily - mkt_daily,
+    np.nan,
+  )
+
+  has_bench = benchmark_daily_ret is not None and len(benchmark_daily_ret) == bars
+  b_ret = np.asarray(benchmark_daily_ret, dtype=np.float64) if has_bench else None
+  ex_bench_daily = (
+    np.where(np.isfinite(top_daily) & np.isfinite(b_ret), top_daily - b_ret, np.nan)
+    if b_ret is not None
+    else None
+  )
+
+  _, top_nav = _portfolio_stats_from_daily(top_daily, label=f"Q{n_quantiles}", mean_period_ret=0.0)
+  _, market_nav = _portfolio_stats_from_daily(mkt_daily, label="Market", mean_period_ret=0.0)
+  _, ex_mkt_nav = _portfolio_stats_from_daily(ex_mkt_daily, label=f"Q{n_quantiles}-Mkt", mean_period_ret=0.0)
+  bench_nav: np.ndarray | None = None
+  if b_ret is not None:
+    _, bench_nav = _portfolio_stats_from_daily(b_ret, label="Benchmark", mean_period_ret=0.0)
+
+  # Aggregate calendar-month metrics strictly over months with active holding returns
+  ym_list = [str(d)[:7] for d in dates]
+  month_order: list[str] = []
+  month_indices: dict[str, list[int]] = {}
+  for idx, ym in enumerate(ym_list):
+    if ym not in month_indices:
+      month_order.append(ym)
+      month_indices[ym] = []
+    month_indices[ym].append(idx)
+
+  monthly_records: list[dict[str, Any]] = []
+  m_top_rets: list[float] = []
+  m_ex_mkt_rets: list[float] = []
+  m_ex_bench_rets: list[float] = []
+  m_turns: list[float] = []
+  cum_top = 1.0
+  cum_ex_mkt = 1.0
+
+  for ym in month_order:
+    idxs = np.asarray(month_indices[ym], dtype=np.int64)
+    t_sub = top_daily[idxs]
+    m_sub = mkt_daily[idxs]
+    active = np.isfinite(t_sub) & np.isfinite(m_sub)
+    if not np.any(active):
+      continue
+    t_act = np.maximum(t_sub[active], -0.9999)
+    m_act = np.maximum(m_sub[active], -0.9999)
+    top_m = float(np.prod(1.0 + t_act) - 1.0)
+    mkt_m = float(np.prod(1.0 + m_act) - 1.0)
+    ex_mkt_m = top_m - mkt_m
+    turn_m = float(np.sum(rebal_turn_bar[idxs]))
+
+    cum_top *= max(1.0 + top_m, 1e-4)
+    cum_ex_mkt *= max(1.0 + ex_mkt_m, 1e-4)
+
+    bench_m: float | None = None
+    ex_bench_m: float | None = None
+    if b_ret is not None:
+      b_sub = b_ret[idxs]
+      b_act_mask = active & np.isfinite(b_sub)
+      if np.any(b_act_mask):
+        b_act = np.maximum(b_sub[b_act_mask], -0.9999)
+        bench_m = float(np.prod(1.0 + b_act) - 1.0)
+        ex_bench_m = top_m - bench_m
+        m_ex_bench_rets.append(ex_bench_m)
+
+    m_top_rets.append(top_m)
+    m_ex_mkt_rets.append(ex_mkt_m)
+    m_turns.append(turn_m)
+    monthly_records.append({
+      "month": ym,
+      "bars": int(np.sum(active)),
+      "top_ret": top_m,
+      "market_ret": mkt_m,
+      "excess_mkt_ret": ex_mkt_m,
+      "benchmark_ret": bench_m,
+      "excess_bench_ret": ex_bench_m,
+      "turnover": turn_m,
+      "top_nav": cum_top,
+      "excess_mkt_nav": cum_ex_mkt,
+    })
+
+  m_top_arr = np.asarray(m_top_rets, dtype=np.float64)
+  m_ex_mkt_arr = np.asarray(m_ex_mkt_rets, dtype=np.float64)
+
+  top_metrics = _discrete_metrics_from_returns(m_top_arr, top_daily, label=f"Q{n_quantiles}")
+  ex_mkt_metrics = _discrete_metrics_from_returns(
+    m_ex_mkt_arr, ex_mkt_daily, label=f"Q{n_quantiles}-Mkt"
+  )
+  ex_bench_metrics: DiscretePortfolioMetrics | None = None
+  if ex_bench_daily is not None and m_ex_bench_rets:
+    ex_bench_metrics = _discrete_metrics_from_returns(
+      np.asarray(m_ex_bench_rets, dtype=np.float64),
+      ex_bench_daily,
+      label=f"Q{n_quantiles}-Bench",
+    )
+
+  monthly_turnover = float(np.mean(m_turns)) if m_turns else 0.0
+  avg_rebal_turnover = float(np.mean(rebal_turnovers)) if rebal_turnovers else 0.0
+
+  return {
+    "n_rebalances": len(valid_signals),
+    "n_months": len(monthly_records),
+    "monthly_turnover": monthly_turnover,
+    "avg_rebalance_turnover": avg_rebal_turnover,
+    "top": top_metrics,
+    "excess_market": ex_mkt_metrics,
+    "excess_benchmark": ex_bench_metrics,
+    "monthly_records": monthly_records,
+    "top_nav": top_nav,
+    "market_nav": market_nav,
+    "excess_market_nav": ex_mkt_nav,
+    "benchmark_nav": bench_nav,
+  }
+
+
+def compute_discrete_rebalance_analysis(
+  dates: np.ndarray,
+  factor: np.ndarray,
+  fwd_set: ForwardReturnSet,
+  rebalance: int | str,
+  *,
+  n_quantiles: int = 5,
+  cost_bps: float = 0.0,
+  benchmark_daily_ret: np.ndarray | None = None,
+  bins: np.ndarray | None = None,
+) -> DiscreteRebalanceAnalysis:
+  """Evaluate top-quantile discrete periodic rebalancing with buy-and-hold drift and monthly metrics.
+
+  Args:
+    dates: 1D date array aligned to ``factor`` bars.
+    factor: Preprocessed & direction-aligned factor matrix ``(n_objs, bars)``.
+    fwd_set: Precomputed :class:`ForwardReturnSet`.
+    rebalance: Positive integer trading-day interval or ``"month"`` for calendar month-end.
+    n_quantiles: Number of quantile buckets (default 5).
+    cost_bps: One-way transaction cost in bps deducted on actual rebalance bars.
+    benchmark_daily_ret: Optional 1D benchmark daily return series of shape ``(bars,)``.
+    bins: Optional precomputed quantile matrix from :func:`assign_quantiles`.
+
+  Returns:
+    :class:`DiscreteRebalanceAnalysis` with monthly KPIs (``Rex_ann``, ``SR_month``,
+    ``Turnover_month``, ``MaxDD_month``), monthly breakdown, and phase-robustness stats.
+  """
+  parsed = parse_discrete_rebalance(rebalance)
+  if parsed is None:
+    raise ValueError("compute_discrete_rebalance_analysis requires a non-empty rebalance schedule.")
+
+  bins_arr = assign_quantiles(factor, n_quantiles=n_quantiles) if bins is None else bins
+  rebal_spec = "month" if parsed == "month" else f"{parsed}d"
+  rebal_period = None if parsed == "month" else int(parsed)
+
+  sig_bars = _build_rebalance_bars(dates, parsed, offset=0)
+  primary = _simulate_discrete_path(
+    dates,
+    bins_arr,
+    fwd_set,
+    sig_bars,
+    n_quantiles=n_quantiles,
+    cost_bps=cost_bps,
+    benchmark_daily_ret=benchmark_daily_ret,
+  )
+
+  phase_robustness: dict[str, Any] | None = None
+  if rebal_period is not None and rebal_period > 1:
+    if rebal_period <= 60:
+      offsets = list(range(rebal_period))
+    else:
+      offsets = sorted({0, *{int(round(x)) for x in np.linspace(0, rebal_period - 1, 20)}})
+
+    rex_vals: list[float] = []
+    sr_vals: list[float] = []
+    dd_vals: list[float] = []
+    turn_vals: list[float] = []
+
+    for off in offsets:
+      if off == 0:
+        sim = primary
+      else:
+        off_bars = _build_rebalance_bars(dates, rebal_period, offset=off)
+        sim = _simulate_discrete_path(
+          dates,
+          bins_arr,
+          fwd_set,
+          off_bars,
+          n_quantiles=n_quantiles,
+          cost_bps=cost_bps,
+          benchmark_daily_ret=benchmark_daily_ret,
+        )
+      rex_vals.append(float(sim["excess_market"].ann_return))
+      sr_vals.append(float(sim["excess_market"].monthly_sharpe))
+      dd_vals.append(float(sim["excess_market"].monthly_max_drawdown))
+      turn_vals.append(float(sim["monthly_turnover"]))
+
+    def _agg(vals: list[float]) -> dict[str, float]:
+      arr = np.asarray(vals, dtype=np.float64)
+      return {
+        "mean": float(np.mean(arr)),
+        "std": float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0,
+        "min": float(np.min(arr)),
+        "max": float(np.max(arr)),
+      }
+
+    phase_robustness = {
+      "n_phases": len(offsets),
+      "offsets": offsets,
+      "rex_ann": _agg(rex_vals),
+      "sr_month": _agg(sr_vals),
+      "max_dd_month": _agg(dd_vals),
+      "turnover_month": _agg(turn_vals),
+    }
+
+  return DiscreteRebalanceAnalysis(
+    rebalance_spec=rebal_spec,
+    rebalance_period=rebal_period,
+    n_quantiles=int(n_quantiles),
+    cost_bps=float(cost_bps),
+    n_rebalances=primary["n_rebalances"],
+    n_months=primary["n_months"],
+    monthly_turnover=primary["monthly_turnover"],
+    avg_rebalance_turnover=primary["avg_rebalance_turnover"],
+    top=primary["top"],
+    excess_market=primary["excess_market"],
+    excess_benchmark=primary["excess_benchmark"],
+    monthly_records=primary["monthly_records"],
+    phase_robustness=phase_robustness,
+    top_nav=primary["top_nav"],
+    market_nav=primary["market_nav"],
+    excess_market_nav=primary["excess_market_nav"],
+    benchmark_nav=primary["benchmark_nav"],
+  )

@@ -21,18 +21,23 @@ from .factor import (
   normalize_factor_output,
 )
 from .metrics import (
+  DiscretePortfolioMetrics,
+  DiscreteRebalanceAnalysis,
   ICSummary,
   QuantileAnalysis,
   QuantileMetrics,
+  compute_discrete_rebalance_analysis,
   compute_factor_correlation_matrix,
   compute_ic_series,
   compute_quantile_analyses,
   compute_quantile_analysis,
   compute_rank_ic_series,
   compute_turnover_and_autocorr,
+  parse_discrete_rebalance,
   summarize_ic,
 )
 from .preprocess import (
+  combine_factors,
   compute_log_mktcap,
   neutralize,
   preprocess_factor,
@@ -44,6 +49,8 @@ from .returns import ForwardReturnSet, build_tradability_masks, compute_forward_
 
 __all__ = [
   "CompiledExpression",
+  "DiscretePortfolioMetrics",
+  "DiscreteRebalanceAnalysis",
   "ExpressionFactor",
   "Factor",
   "FactorReport",
@@ -56,7 +63,9 @@ __all__ = [
   "build_tradability_masks",
   "check_factor_causality",
   "check_factor_source",
+  "combine_factors",
   "compile_expression",
+  "compute_discrete_rebalance_analysis",
   "compute_factor_correlation_matrix",
   "compute_forward_returns",
   "compute_ic_series",
@@ -73,6 +82,7 @@ __all__ = [
   "load_factor",
   "neutralize",
   "normalize_factor_output",
+  "parse_discrete_rebalance",
   "parse_inline_expressions",
   "preprocess_factor",
   "standardize",

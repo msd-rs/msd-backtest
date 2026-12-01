@@ -286,6 +286,8 @@ def _extract_register_params(args: argparse.Namespace) -> tuple[str | None, dict
     "factor_standardize",
     "factor_neutralize",
     "factor_industry_category",
+    "factor_combine",
+    "factor_discrete_rebalance",
   )
   for key in str_fields:
     val = getattr(args, key, None)
@@ -300,6 +302,7 @@ def _extract_register_params(args: argparse.Namespace) -> tuple[str | None, dict
     "factor_min_listed_days",
     "factor_cost_bps",
     "factor_min_obs",
+    "factor_combine_min_ratio",
   )
   for key in num_as_str_fields:
     val = getattr(args, key, None)
@@ -348,6 +351,13 @@ def _cmd_register(args: argparse.Namespace) -> int:
   base_url = _resolve_server_url(args.url, args.config_dir)
   abs_path = os.path.realpath(os.path.abspath(args.path))
   has_params = bool(params) or (mode is not None)
+  update_default = bool(getattr(args, "update_default", False))
+  if update_default and not has_params:
+    print(
+      "Error: --update-default requires at least one parameter flag (or --mode / --params).",
+      file=sys.stderr,
+    )
+    return 1
 
   try:
     if not has_params:
@@ -392,12 +402,32 @@ def _cmd_register(args: argparse.Namespace) -> int:
       print(f"{base_url}/strategies/{strat_id}")
       return 0
 
+    if update_default:
+      patch_payload: dict[str, Any] = {}
+      if args.name is not None:
+        patch_payload["name"] = args.name
+      if args.notes is not None:
+        patch_payload["notes"] = args.notes
+      if mode is not None:
+        patch_payload["default_mode"] = mode
+      if params:
+        patch_payload["default_params"] = params
+      rec = _request_json(
+        f"{base_url}/api/strategies/{matched['id']}",
+        method="PATCH",
+        payload=patch_payload,
+      )
+      strat_id = rec.get("id") if isinstance(rec, dict) else matched["id"]
+      print(f"{base_url}/strategies/{strat_id}")
+      return 0
+
     sc_name = (args.name or "").strip()
     sc_notes = (args.notes or "").strip()
     if not sc_name or not sc_notes:
       print(
         f"Error: Strategy '{abs_path}' is already registered. "
-        "Creating a shortcut with parameters requires both --name and --notes.",
+        "Creating a shortcut with parameters requires both --name and --notes "
+        "(or pass --update-default to update the strategy's default parameters).",
         file=sys.stderr,
       )
       return 1
@@ -627,7 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
   p_reg.add_argument("--exec-mode", choices=["close", "next_open"], default=None, help="Execution mode ('close' or 'next_open')")
   p_reg.add_argument("--warmup-bars", type=int, default=None, help="Warmup bars before start date")
   p_reg.add_argument("--holdout", default=None, help="Holdout split date or duration")
-  p_reg.add_argument("-m", "--msd-host", default=None, help="MSD server URL")
+  p_reg.add_argument("-m", "--msd-host", "--msd", dest="msd_host", default=None, help="MSD server URL")
   p_reg.add_argument("--fin-fields", default=None, help="Comma-separated financial fields")
   p_reg.add_argument(
     "--fin-only-year",
@@ -638,36 +668,78 @@ def build_parser() -> argparse.ArgumentParser:
   p_reg.add_argument("--fin-lookback-days", type=int, default=None, help="Financial lookback window in days")
   p_reg.add_argument("-a", "--args", nargs="*", action="extend", default=None, help="Strategy/Selector/Factor arguments in key=value format")
   p_reg.add_argument("--extra-args", default=None, help="Extra key=value arguments string")
-  p_reg.add_argument("--factor-periods", default=None, help="Comma-separated forward return periods")
-  p_reg.add_argument("--factor-primary-period", type=int, default=None, help="Primary holding period")
-  p_reg.add_argument("--factor-quantiles", type=int, default=None, help="Number of quantile buckets")
-  p_reg.add_argument("--factor-entry", choices=["next_open", "open_close", "close"], default=None, help="Forward return entry timing")
+  p_reg.add_argument("--factor-periods", "--periods", dest="factor_periods", default=None, help="Comma-separated forward return periods")
+  p_reg.add_argument("--factor-primary-period", "--primary-period", dest="factor_primary_period", type=int, default=None, help="Primary holding period")
+  p_reg.add_argument("--factor-quantiles", "--quantiles", dest="factor_quantiles", type=int, default=None, help="Number of quantile buckets")
+  p_reg.add_argument("--factor-entry", "--entry", dest="factor_entry", choices=["next_open", "open_close", "close"], default=None, help="Forward return entry timing")
   p_reg.add_argument(
     "--factor-exclude-limit",
+    "--exclude-limit",
+    dest="factor_exclude_limit",
     action=argparse.BooleanOptionalAction,
     default=None,
     help="Exclude limit-up bars from entry mask",
   )
-  p_reg.add_argument("--factor-min-listed-days", type=int, default=None, help="Minimum listed trading days")
-  p_reg.add_argument("--factor-winsorize", choices=["none", "mad", "sigma", "percentile"], default=None, help="Winsorization method")
-  p_reg.add_argument("--factor-standardize", choices=["none", "zscore", "rank"], default=None, help="Standardization method")
-  p_reg.add_argument("--factor-neutralize", default=None, help="Neutralization methods")
-  p_reg.add_argument("--factor-cost-bps", type=float, default=None, help="Transaction cost in bps")
-  p_reg.add_argument("--factor-min-obs", type=int, default=None, help="Minimum cross-sectional observations")
+  p_reg.add_argument(
+    "--include-limit",
+    action="store_false",
+    dest="factor_exclude_limit",
+    default=argparse.SUPPRESS,
+    help="Include limit-up bars (alias for --no-factor-exclude-limit)",
+  )
+  p_reg.add_argument("--factor-min-listed-days", "--min-listed-days", dest="factor_min_listed_days", type=int, default=None, help="Minimum listed trading days")
+  p_reg.add_argument("--factor-winsorize", "--winsorize", dest="factor_winsorize", choices=["none", "mad", "sigma", "percentile"], default=None, help="Winsorization method")
+  p_reg.add_argument("--factor-standardize", "--standardize", dest="factor_standardize", choices=["none", "zscore", "rank"], default=None, help="Standardization method")
+  p_reg.add_argument("--factor-neutralize", "--neutralize", dest="factor_neutralize", default=None, help="Neutralization methods")
+  p_reg.add_argument("--factor-cost-bps", "--cost-bps", dest="factor_cost_bps", type=float, default=None, help="Transaction cost in bps")
+  p_reg.add_argument("--factor-min-obs", "--min-obs", dest="factor_min_obs", type=int, default=None, help="Minimum cross-sectional observations")
   p_reg.add_argument(
     "--factor-by-industry",
+    "--by-industry",
+    dest="factor_by_industry",
     action=argparse.BooleanOptionalAction,
     default=None,
     help="Evaluate factor by industry",
   )
-  p_reg.add_argument("--factor-industry-category", default=None, help="Industry classification category")
+  p_reg.add_argument("--factor-industry-category", "--industry-category", dest="factor_industry_category", default=None, help="Industry classification category")
   p_reg.add_argument(
     "--factor-causality-check",
+    "--causality-check",
+    dest="factor_causality_check",
     action=argparse.BooleanOptionalAction,
     default=None,
     help="Enable causality check",
   )
-  p_reg.add_argument("--factor-direction", type=int, choices=[-1, 1], default=None, help="Factor direction (-1 or 1)")
+  p_reg.add_argument("--factor-direction", "--direction", dest="factor_direction", type=int, choices=[-1, 1], default=None, help="Factor direction (-1 or 1)")
+  p_reg.add_argument(
+    "--factor-combine",
+    "--combine",
+    dest="factor_combine",
+    choices=["none", "equal_zscore", "equal_rank"],
+    default=None,
+    help="Multi-factor combination method",
+  )
+  p_reg.add_argument(
+    "--factor-combine-min-ratio",
+    "--combine-min-ratio",
+    dest="factor_combine_min_ratio",
+    type=float,
+    default=None,
+    help="Minimum constituent factor ratio in (0, 1] for combination",
+  )
+  p_reg.add_argument(
+    "--factor-discrete-rebalance",
+    "--discrete-rebalance",
+    dest="factor_discrete_rebalance",
+    default=None,
+    help="Discrete periodic rebalance interval (positive int bars or 'month')",
+  )
+  p_reg.add_argument(
+    "--update-default",
+    action="store_true",
+    default=False,
+    help="Update default_mode/default_params on an already-registered strategy instead of creating a shortcut",
+  )
   p_reg.add_argument("--params", default=None, help="JSON object of default/shortcut parameters (merged with CLI flags)")
 
   p_link = sub.add_parser("link", help="Print the Web UI URL for a registered strategy file path")

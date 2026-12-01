@@ -107,6 +107,9 @@ function buildDraftFromSelection(
     factor_industry_category: s("factor_industry_category"),
     factor_causality_check: b("factor_causality_check", true),
     factor_direction: s("factor_direction"),
+    factor_combine: s("factor_combine"),
+    factor_combine_min_ratio: s("factor_combine_min_ratio"),
+    factor_discrete_rebalance: s("factor_discrete_rebalance"),
   };
 }
 
@@ -148,6 +151,9 @@ function draftToShortcutParams(draft: DraftParams): Record<string, unknown> {
     factor_industry_category: draft.factor_industry_category.trim(),
     factor_causality_check: draft.factor_causality_check,
     factor_direction: draft.factor_direction ? Number(draft.factor_direction) : null,
+    factor_combine: draft.factor_combine.trim(),
+    factor_combine_min_ratio: draft.factor_combine_min_ratio.trim(),
+    factor_discrete_rebalance: draft.factor_discrete_rebalance.trim(),
   };
 }
 

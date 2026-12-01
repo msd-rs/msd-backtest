@@ -104,6 +104,9 @@ class RunManager:
       "factor_industry_category": base["factor_industry_category"],
       "factor_causality_check": base["factor_causality_check"],
       "factor_direction": None,
+      "factor_combine": base["factor_combine"],
+      "factor_combine_min_ratio": base["factor_combine_min_ratio"],
+      "factor_discrete_rebalance": base["factor_discrete_rebalance"],
     }
 
     def _apply_layer(layer: dict[str, Any], *, replace_strategy_args: bool = False) -> None:

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Sequence
 
 import alpha as al
 import numpy as np
@@ -15,6 +15,7 @@ from mbt.select.panel import Panel
 VALID_WINSORIZE = ("none", "mad", "sigma", "percentile")
 VALID_STANDARDIZE = ("none", "zscore", "rank")
 VALID_NEUTRALIZE = ("industry", "mktcap")
+VALID_COMBINE = ("none", "equal_zscore", "equal_rank")
 
 
 def compute_log_mktcap(panel: Panel) -> np.ndarray:
@@ -262,3 +263,142 @@ def preprocess_factor(
     )
   arr = standardize(arr, method=standardize_method)
   return arr
+
+
+def combine_factors(
+  processed_factors: dict[str, np.ndarray],
+  *,
+  method: str = "equal_zscore",
+  min_ratio: float = 0.5,
+  user_winsorize: str = "none",
+  user_standardize: str = "none",
+  signal_mask: np.ndarray | None = None,
+  neutralize_modes: Sequence[str] = (),
+  industry_codes: np.ndarray | None = None,
+  log_mktcap: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+  """Combine multiple preprocessed factor matrices into a single equal-weight composite factor.
+
+  Args:
+    processed_factors: Mapping of ``{factor_name: matrix}`` with shape ``(n_objs, bars)``.
+      Matrices should already be direction-aligned and preprocessed with user settings.
+    method: Combination strategy, ``"equal_zscore"`` or ``"equal_rank"``.
+    min_ratio: Minimum fraction of constituent factors required to be finite at ``(obj, bar)``
+      in ``(0, 1]``. Cross-sectional entries below ``ceil(K * min_ratio)`` become ``NaN``.
+    user_winsorize: User-configured winsorize method (when ``"none"`` and
+      ``method == "equal_zscore"``, applies ``percentile(1%, 99%)`` automatically).
+    user_standardize: User-configured standardize method (avoids redundant standardization).
+    signal_mask: Optional boolean tradability mask of shape ``(n_objs, bars)``.
+    neutralize_modes: Optional post-combination neutralization modes.
+    industry_codes: Optional 1D industry code array of shape ``(n_objs,)``.
+    log_mktcap: Optional 2D log market cap array of shape ``(n_objs, bars)``.
+
+  Returns:
+    Tuple ``(composite_matrix, combine_meta)``.
+  """
+  m = method.strip().lower()
+  if m not in ("equal_zscore", "equal_rank"):
+    raise ValueError(
+      f"Invalid combine method {method!r}. Expected 'equal_zscore' or 'equal_rank'."
+    )
+  if len(processed_factors) < 2:
+    raise ValueError(
+      f"Factor combination ('--combine {m}') requires at least 2 factors, "
+      f"got {len(processed_factors)}."
+    )
+  ratio = float(min_ratio)
+  if not np.isfinite(ratio) or ratio <= 0.0 or ratio > 1.0:
+    raise ValueError(f"combine_min_ratio must be in (0.0, 1.0], got {min_ratio!r}.")
+
+  u_win = user_winsorize.strip().lower()
+  u_std = user_standardize.strip().lower()
+  names = list(processed_factors.keys())
+  k_cnt = len(names)
+  min_k = max(1, int(np.ceil(k_cnt * ratio)))
+
+  normalized: list[np.ndarray] = []
+  steps: list[str] = []
+
+  if m == "equal_zscore":
+    auto_win = u_win == "none"
+    eff_win = "percentile(1%-99%)" if auto_win else u_win
+    eff_std = "zscore"
+    if auto_win:
+      steps.append("winsorize(percentile 1%-99%)")
+    elif u_win != "none":
+      steps.append(f"user_winsorize({u_win})")
+    steps.append("standardize(zscore)")
+    for fname in names:
+      arr = np.asarray(processed_factors[fname], dtype=np.float64)
+      if auto_win:
+        arr = winsorize(arr, method="percentile", pct_low=0.01, pct_high=0.99)
+      if u_std != "zscore":
+        arr = standardize(arr, method="zscore")
+      normalized.append(arr)
+  else:
+    eff_win = u_win
+    eff_std = "rank"
+    if u_win != "none":
+      steps.append(f"user_winsorize({u_win})")
+    steps.append("standardize(rank)")
+    for fname in names:
+      arr = np.asarray(processed_factors[fname], dtype=np.float64)
+      if u_std != "rank":
+        arr = standardize(arr, method="rank")
+      normalized.append(arr)
+
+  stack = np.stack(normalized, axis=0)
+  valid_mask = np.isfinite(stack)
+  valid_cnt = np.sum(valid_mask, axis=0)
+  sums = np.sum(np.where(valid_mask, stack, 0.0), axis=0)
+  comp = np.where(valid_cnt >= min_k, sums / np.maximum(valid_cnt, 1), np.nan)
+  steps.append(f"nanmean(min_k={min_k}/{k_cnt})")
+
+  if signal_mask is not None:
+    comp = np.where(signal_mask, comp, np.nan)
+
+  norm_neut = tuple(
+    dict.fromkeys(nm.strip().lower() for nm in neutralize_modes if nm and nm.strip().lower() != "none")
+  )
+  if norm_neut:
+    comp = neutralize(
+      comp,
+      modes=norm_neut,
+      industry_codes=industry_codes,
+      log_mktcap=log_mktcap,
+    )
+    steps.append(f"post_neutralize({','.join(norm_neut)})")
+
+  comp = standardize(comp, method=eff_std)
+  steps.append(f"post_standardize({eff_std})")
+
+  finite_total = int(np.sum(np.isfinite(comp)))
+  if finite_total == 0:
+    covs = {
+      fn: round(float(np.mean(np.isfinite(processed_factors[fn]))), 4)
+      for fn in names
+    }
+    raise ValueError(
+      f"Composite factor '{m}' produced 0 finite values with min_ratio={ratio} "
+      f"(requires >= {min_k}/{k_cnt} finite constituents). Constituent coverages: {covs}."
+    )
+
+  comp_mask = np.isfinite(comp)
+  avg_contrib = float(np.mean(valid_cnt[comp_mask])) if np.any(comp_mask) else 0.0
+  cov_mean = float(np.mean(comp_mask))
+
+  meta: dict[str, Any] = {
+    "method": m,
+    "name": f"composite_{m}",
+    "constituents": names,
+    "n_constituents": k_cnt,
+    "min_ratio": ratio,
+    "min_valid_factors": min_k,
+    "effective_winsorize": eff_win,
+    "effective_standardize": eff_std,
+    "post_neutralize": list(norm_neut),
+    "pipeline": " -> ".join(steps),
+    "coverage_mean": cov_mean,
+    "avg_contributing_factors": avg_contrib,
+  }
+  return comp, meta

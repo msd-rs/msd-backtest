@@ -117,8 +117,17 @@ def render_factor_overview(
   is_multi = isinstance(report, MultiFactorReport)
   if is_multi:
     ranked = report.ranked_reports()
-    rep = ranked[0]
-    subtitle_extra = f"（多因子榜第 1 / 共 {len(ranked)} 个）"
+    comp = (
+      next((r for r in report.reports if r.name == report.composite_name), None)
+      if report.composite_name
+      else None
+    )
+    if comp is not None:
+      rep = comp
+      subtitle_extra = f"（合成因子 / 共 {len(report.reports) - 1} 个子因子）"
+    else:
+      rep = ranked[0]
+      subtitle_extra = f"（多因子榜第 1 / 共 {len(ranked)} 个）"
   else:
     rep = report
     subtitle_extra = ""

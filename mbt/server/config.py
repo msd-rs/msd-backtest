@@ -16,6 +16,7 @@ VALID_EXEC_MODES = ("close", "next_open")
 VALID_FACTOR_ENTRIES = ("next_open", "open_close", "close")
 VALID_WINSORIZE = ("none", "mad", "sigma", "percentile")
 VALID_STANDARDIZE = ("none", "zscore", "rank")
+VALID_COMBINE = ("none", "equal_zscore", "equal_rank")
 
 
 def get_config_dir(override: Path | str | None = None) -> Path:
@@ -143,6 +144,9 @@ class SystemDefaults:
   factor_by_industry: bool = False
   factor_industry_category: str = "申万行业"
   factor_causality_check: bool = True
+  factor_combine: str = "none"
+  factor_combine_min_ratio: float = 0.5
+  factor_discrete_rebalance: str = ""
 
   @classmethod
   def from_dict(cls, data: dict[str, Any]) -> "SystemDefaults":
@@ -210,6 +214,32 @@ class SystemDefaults:
     if factor_min_obs < 2:
       raise ValueError(f"factor_min_obs must be >= 2, got {factor_min_obs}.")
 
+    factor_combine = str(data.get("factor_combine", base.factor_combine) or "none").strip().lower()
+    if factor_combine not in VALID_COMBINE:
+      raise ValueError(
+        f"Invalid factor_combine '{factor_combine}'. Expected one of {VALID_COMBINE}."
+      )
+
+    comb_ratio_raw = data.get("factor_combine_min_ratio", base.factor_combine_min_ratio)
+    factor_combine_min_ratio = (
+      float(comb_ratio_raw) if comb_ratio_raw not in ("", None) else base.factor_combine_min_ratio
+    )
+    if factor_combine_min_ratio <= 0.0 or factor_combine_min_ratio > 1.0:
+      raise ValueError(
+        f"factor_combine_min_ratio must be in (0.0, 1.0], got {factor_combine_min_ratio}."
+      )
+
+    disc_raw = str(
+      data.get("factor_discrete_rebalance", base.factor_discrete_rebalance) or ""
+    ).strip()
+    if disc_raw:
+      from mbt.factor.metrics import parse_discrete_rebalance
+
+      parsed_disc = parse_discrete_rebalance(disc_raw)
+      factor_discrete_rebalance = str(parsed_disc) if parsed_disc is not None else ""
+    else:
+      factor_discrete_rebalance = ""
+
     return cls(
       msd_host=str(data.get("msd_host", base.msd_host) or base.msd_host).strip(),
       begin=str(data.get("begin", base.begin) or base.begin).strip(),
@@ -244,6 +274,9 @@ class SystemDefaults:
       factor_causality_check=bool(
         data.get("factor_causality_check", base.factor_causality_check)
       ),
+      factor_combine=factor_combine,
+      factor_combine_min_ratio=factor_combine_min_ratio,
+      factor_discrete_rebalance=factor_discrete_rebalance,
     )
 
   def to_dict(self) -> dict[str, Any]:

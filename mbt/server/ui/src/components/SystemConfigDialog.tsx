@@ -305,6 +305,46 @@ export function SystemConfigDialog({
                   onChange={(e) => update("factor_industry_category", e.target.value)}
                 />
               </div>
+              <div className="space-y-1">
+                <Label htmlFor="sys-f-combine">多因子合成 (--combine)</Label>
+                <SelectNative
+                  id="sys-f-combine"
+                  value={draft.factor_combine}
+                  onChange={(e) =>
+                    update(
+                      "factor_combine",
+                      e.target.value as "none" | "equal_zscore" | "equal_rank",
+                    )
+                  }
+                >
+                  <option value="none">none</option>
+                  <option value="equal_zscore">equal_zscore</option>
+                  <option value="equal_rank">equal_rank</option>
+                </SelectNative>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="sys-f-comb-ratio">合成最小比例</Label>
+                <Input
+                  id="sys-f-comb-ratio"
+                  type="number"
+                  step="0.1"
+                  min={0.05}
+                  max={1}
+                  value={String(draft.factor_combine_min_ratio)}
+                  onChange={(e) =>
+                    update("factor_combine_min_ratio", Number(e.target.value) || 0.5)
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="sys-f-disc">离散调仓 (--discrete-rebalance)</Label>
+                <Input
+                  id="sys-f-disc"
+                  value={draft.factor_discrete_rebalance}
+                  placeholder="留空禁用，如 20 或 month"
+                  onChange={(e) => update("factor_discrete_rebalance", e.target.value)}
+                />
+              </div>
             </div>
             <div className="flex flex-wrap gap-4 pt-1">
               <div className="flex items-center gap-2">

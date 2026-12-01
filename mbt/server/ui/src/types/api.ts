@@ -61,6 +61,9 @@ export interface SystemDefaults {
   factor_by_industry: boolean;
   factor_industry_category: string;
   factor_causality_check: boolean;
+  factor_combine: "none" | "equal_zscore" | "equal_rank";
+  factor_combine_min_ratio: number;
+  factor_discrete_rebalance: string;
 }
 
 export interface ServerConfigData {
@@ -186,4 +189,7 @@ export interface DraftParams {
   factor_industry_category: string;
   factor_causality_check: boolean;
   factor_direction: string;
+  factor_combine: string;
+  factor_combine_min_ratio: string;
+  factor_discrete_rebalance: string;
 }

@@ -44,6 +44,9 @@ class SystemDefaultsSchema(BaseModel):
   factor_by_industry: bool = False
   factor_industry_category: str = "申万行业"
   factor_causality_check: bool = True
+  factor_combine: Literal["none", "equal_zscore", "equal_rank"] = "none"
+  factor_combine_min_ratio: float = Field(default=0.5, gt=0.0, le=1.0)
+  factor_discrete_rebalance: str = ""
 
 
 class SystemConfigResponse(BaseModel):
@@ -106,6 +109,9 @@ class ShortcutParamsModel(BaseModel):
   factor_industry_category: str = ""
   factor_causality_check: bool | None = None
   factor_direction: int | None = None
+  factor_combine: str = ""
+  factor_combine_min_ratio: str = ""
+  factor_discrete_rebalance: str = ""
 
 
 class ShortcutCreateRequest(BaseModel):

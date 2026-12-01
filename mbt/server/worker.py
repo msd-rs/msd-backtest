@@ -245,6 +245,10 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
     min_obs = int(min_obs_raw) if min_obs_raw else 10
     by_industry = bool(spec.get("factor_by_industry", False))
     industry_category = _str_opt(spec.get("factor_industry_category")) or "申万行业"
+    combine = _str_opt(spec.get("factor_combine")) or "none"
+    comb_ratio_raw = _str_opt(spec.get("factor_combine_min_ratio"))
+    combine_min_ratio = float(comb_ratio_raw) if comb_ratio_raw else 0.5
+    discrete_rebalance = _str_opt(spec.get("factor_discrete_rebalance")) or None
 
     logger.info(
       f"Evaluating factor {factor_inst.name or factor_inst.__class__.__name__} "
@@ -276,6 +280,9 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
       min_obs=min_obs,
       by_industry=by_industry,
       industry_category=industry_category,
+      combine=combine,
+      combine_min_ratio=combine_min_ratio,
+      discrete_rebalance=discrete_rebalance,
     )
     elapsed = time.perf_counter() - t0
     strat_label = factor_inst.name or factor_inst.__class__.__name__

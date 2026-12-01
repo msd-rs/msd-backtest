@@ -1266,6 +1266,170 @@ def test_cli_register_with_params_and_shortcuts(tmp_path, capsys):
     assert "Unknown parameter key" in capsys.readouterr().err
     assert server_main(["register", str(strat_file), "-a", "badtoken", "--url", url]) == 1
     assert "key=value" in capsys.readouterr().err
+
+    # 5. Missing --name/--notes hint mentions --update-default, and --update-default updates defaults in place
+    assert server_main(["register", str(strat_file), "-b", "2024-02-01", "--url", url]) == 1
+    assert "--update-default" in capsys.readouterr().err
+
+    assert server_main(["register", str(strat_file), "--update-default", "--url", url]) == 1
+    assert "--update-default requires" in capsys.readouterr().err
+
+    rc_upd_def = server_main([
+      "register",
+      str(strat_file),
+      "--update-default",
+      "--mode",
+      "timing",
+      "-b",
+      "2022-05-01",
+      "-a",
+      "hold_bars=12",
+      "--url",
+      url,
+    ])
+    assert rc_upd_def == 0
+    out_upd_def = capsys.readouterr().out.strip()
+    assert out_upd_def == out1
+
+    with urllib.request.urlopen(f"{url}/api/strategies/{sid}", timeout=5.0) as resp:
+      strat_updated = json.loads(resp.read().decode("utf-8"))
+    assert strat_updated["default_mode"] == "timing"
+    assert strat_updated["default_params"]["begin"] == "2022-05-01"
+    assert strat_updated["default_params"]["strategy_args"] == {"hold_bars": "12"}
+    assert len(strat_updated["shortcuts"]) == 1
+
+    # 6. Factor file registered with unprefixed mbt.factor CLI aliases
+    fac_file = _write_sample_factor(tmp_path / "param_reg_factor.py")
+    rc_fac = server_main([
+      "register",
+      str(fac_file),
+      "--mode",
+      "factor",
+      "-s",
+      "A_STOCKS_EXCLUDE_ST",
+      "-b",
+      "2023-01-01",
+      "-e",
+      "2025-12-31",
+      "--periods",
+      "1,5,20",
+      "--primary-period",
+      "20",
+      "--quantiles",
+      "10",
+      "--entry",
+      "open_close",
+      "--include-limit",
+      "--min-listed-days",
+      "60",
+      "--winsorize",
+      "mad",
+      "--standardize",
+      "zscore",
+      "--neutralize",
+      "industry,mktcap",
+      "--cost-bps",
+      "15",
+      "--min-obs",
+      "20",
+      "--by-industry",
+      "--no-causality-check",
+      "--direction",
+      "-1",
+      "--url",
+      url,
+    ])
+    assert rc_fac == 0
+    out_fac = capsys.readouterr().out.strip()
+    assert out_fac.startswith(f"{url}/strategies/")
+    fac_sid = out_fac.rsplit("/", 1)[-1]
+
+    with urllib.request.urlopen(f"{url}/api/strategies/{fac_sid}", timeout=5.0) as resp:
+      fac_rec = json.loads(resp.read().decode("utf-8"))
+    assert fac_rec["default_mode"] == "factor"
+    dp_map = fac_rec["default_params"]
+    assert dp_map["objs"] == "A_STOCKS_EXCLUDE_ST"
+    assert dp_map["begin"] == "2023-01-01"
+    assert dp_map["end"] == "2025-12-31"
+    assert dp_map["factor_periods"] == "1,5,20"
+    assert dp_map["factor_primary_period"] == "20"
+    assert dp_map["factor_quantiles"] == "10"
+    assert dp_map["factor_entry"] == "open_close"
+    assert dp_map["factor_exclude_limit"] is False
+    assert dp_map["factor_min_listed_days"] == "60"
+    assert dp_map["factor_winsorize"] == "mad"
+    assert dp_map["factor_standardize"] == "zscore"
+    assert dp_map["factor_neutralize"] == "industry,mktcap"
+    assert dp_map["factor_cost_bps"] == "15.0"
+    assert dp_map["factor_min_obs"] == "20"
+    assert dp_map["factor_by_industry"] is True
+    assert dp_map["factor_causality_check"] is False
+    assert dp_map["factor_direction"] == -1
+
+    # 7. Register factor with --combine, --combine-min-ratio, --discrete-rebalance + worker storage verification
+    rc_comb = server_main([
+      "register",
+      str(fac_file),
+      "--update-default",
+      "--mode",
+      "factor",
+      "--combine",
+      "equal_zscore",
+      "--combine-min-ratio",
+      "0.6",
+      "--discrete-rebalance",
+      "20",
+      "--url",
+      url,
+    ])
+    assert rc_comb == 0
+    capsys.readouterr()
+
+    with urllib.request.urlopen(f"{url}/api/strategies/{fac_sid}", timeout=5.0) as resp:
+      fac_comb_rec = json.loads(resp.read().decode("utf-8"))
+    assert fac_comb_rec["default_params"]["factor_combine"] == "equal_zscore"
+    assert fac_comb_rec["default_params"]["factor_combine_min_ratio"] == "0.6"
+    assert fac_comb_rec["default_params"]["factor_discrete_rebalance"] == "20"
+
+    resolved_fac = app.state.run_manager.resolve_spec(SystemDefaults(), fac_comb_rec)
+    assert resolved_fac["factor_combine"] == "equal_zscore"
+    assert resolved_fac["factor_combine_min_ratio"] == "0.6"
+    assert resolved_fac["factor_discrete_rebalance"] == "20"
+
+    # Run worker in-process on mocked DataProvider to verify discrete_monthly & combine_meta persistence
+    objs_fac = ["SH000300"] + [f"SH6000{i:02d}" for i in range(1, 16)]
+    dp_fac = _make_mock_dp(objs_fac, bars=45)
+    disc_dir = tmp_path / "run_factor_combine_disc"
+    with patch("mbt.run.msd.load_data", return_value=(dp_fac, objs_fac)):
+      manifest_disc = execute_and_store(
+        {
+          "strategy_path": str(fac_file),
+          "mode": RUN_MODE_FACTOR,
+          "objs": " ".join(objs_fac[1:]),
+          "begin": "2023-01-01",
+          "end": "2023-04-01",
+          "benchmark": "SH000300",
+          "factor_periods": "1,5",
+          "factor_primary_period": "5",
+          "factor_quantiles": "3",
+          "factor_min_obs": "5",
+          "factor_combine": "equal_zscore",
+          "factor_combine_min_ratio": "0.5",
+          "factor_discrete_rebalance": "20",
+          "strategy_args": {"lookback": "3"},
+        },
+        disc_dir,
+      )
+    assert manifest_disc["summary"]["composite_name"] == "composite_equal_zscore"
+    assert manifest_disc["summary"]["combine_meta"] is not None
+    assert "composite_equal_zscore" in manifest_disc["summary"]["factor_names"]
+    assert "discrete_monthly" in manifest_disc["tables"]
+    dm_tbl = query_table(disc_dir, "discrete_monthly", factor="composite_equal_zscore")
+    assert dm_tbl["total_rows"] >= 1
+    comp_detail = next(
+      f for f in manifest_disc["summary"]["factors"] if f["name"] == "composite_equal_zscore"
+    )
+    assert comp_detail["discrete_rebalance"] is not None
   finally:
     server.should_exit = True
     t.join(timeout=5.0)

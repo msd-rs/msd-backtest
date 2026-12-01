@@ -172,3 +172,33 @@ def test_parse_inline_and_batch_expression_files(tmp_path):
 
   catalog = format_operator_catalog()
   assert "ts_mean" in catalog and "raw_close" in catalog and "group_neutralize" in catalog
+
+
+def test_scientific_notation_and_unary_plus():
+  panel = _make_rich_panel(n_objs=10, bars=70)
+  exprs = {
+    "eps_div": "close / (volume + 1e-8)",
+    "sci_upper": "(1.5E+3 - .5e-4) + (-1e-6) + (+1e-8)",
+    "clip_sci": "clip(returns, -1e-2, 1e-2)",
+    "hl_eps": "(close - open) / (high - low + 1e-8)",
+  }
+  for name, expr in exprs.items():
+    ce = compile_expression(expr, name=name)
+    assert ce.expression == expr
+
+  fac = ExpressionFactor(exprs)
+  outputs = fac.compute(panel)
+  assert isinstance(outputs, dict)
+  assert set(outputs.keys()) == set(exprs.keys())
+  for name, arr in outputs.items():
+    assert arr.shape == (10, 70), name
+    assert np.sum(np.isfinite(arr[:, 5:])) > 0, name
+
+  expected_sci = (1.5e3 - 0.5e-4) + (-1e-6) + 1e-8
+  assert np.allclose(outputs["sci_upper"], expected_sci)
+  assert np.nanmax(outputs["clip_sci"]) <= 1e-2 + 1e-12
+  assert np.nanmin(outputs["clip_sci"]) >= -1e-2 - 1e-12
+
+  norm = normalize_factor_output(outputs, panel.n_objs, panel.bars, "sci_batch")
+  res = check_factor_causality(fac, panel, norm, warmup_bars=5, fail_fast=True)
+  assert res["status"] == "PASS"

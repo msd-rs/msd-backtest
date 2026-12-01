@@ -60,6 +60,24 @@ interface FactorMetaEntry {
     causality_check?: { status?: string; message?: string };
     warnings?: string[];
   };
+  combine_meta?: Record<string, unknown> | null;
+  discrete_rebalance?: {
+    rebalance_spec?: string;
+    n_rebalances?: number;
+    n_months?: number;
+    monthly_turnover?: number;
+    avg_rebalance_turnover?: number;
+    top?: Record<string, unknown>;
+    excess_market?: Record<string, unknown>;
+    excess_benchmark?: Record<string, unknown> | null;
+    phase_robustness?: {
+      n_phases?: number;
+      rex_ann?: { mean?: number; min?: number; max?: number };
+      sr_month?: { mean?: number; min?: number; max?: number };
+      max_dd_month?: { mean?: number; min?: number; max?: number };
+      turnover_month?: { mean?: number; min?: number; max?: number };
+    } | null;
+  } | null;
   monotonicities?: Record<string, number>;
 }
 
@@ -126,6 +144,17 @@ const INDUSTRY_COLS: ColumnSpec[] = [
   { key: "rank_ic_mean", label: "RankIC", fmt: "f4", align: "right", colorSign: true },
   { key: "rank_icir", label: "RankICIR", fmt: "f4", align: "right" },
   { key: "ic_mean", label: "IC", fmt: "f4", align: "right" },
+];
+
+const DISCRETE_MONTHLY_COLS: ColumnSpec[] = [
+  { key: "month", label: "月份", align: "left" },
+  { key: "bars", label: "交易日", fmt: "int", align: "right" },
+  { key: "top_ret", label: "Top月收益", fmt: "pct", align: "right", colorSign: true },
+  { key: "market_ret", label: "市场月收益", fmt: "pct", align: "right" },
+  { key: "excess_mkt_ret", label: "Top超额月收益", fmt: "pct", align: "right", colorSign: true },
+  { key: "turnover", label: "月单边换手", fmt: "pct_plain", align: "right" },
+  { key: "top_nav", label: "Top净值", fmt: "f4", align: "right" },
+  { key: "excess_mkt_nav", label: "超额净值", fmt: "f4", align: "right" },
 ];
 
 interface FactorCurvesPanelProps {
@@ -777,6 +806,8 @@ export function FactorResultView({
   const warnings = activeFactor?.diagnostics?.warnings || [];
   const causalityStatus = activeFactor?.diagnostics?.causality_check?.status || "UNKNOWN";
   const hasCorrMatrix = Object.keys(corrMatrix).length > 1;
+  const activeDiscrete = activeFactor?.discrete_rebalance || null;
+  const hasDiscrete = factorList.some((f) => Boolean(f.discrete_rebalance));
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2 overflow-hidden">
@@ -925,6 +956,7 @@ export function FactorResultView({
           <TabsTrigger value="curves">分层净值与 IC 时序</TabsTrigger>
           <TabsTrigger value="stats">分层收益与 IC 统计</TabsTrigger>
           <TabsTrigger value="breakdown">年度 / 样本外 / 行业</TabsTrigger>
+          {hasDiscrete && <TabsTrigger value="discrete">离散调仓月度</TabsTrigger>}
           <TabsTrigger value="logs">运行日志</TabsTrigger>
         </TabsList>
 
@@ -1062,6 +1094,57 @@ export function FactorResultView({
             />
           </div>
         </TabsContent>
+
+        {hasDiscrete && (
+          <TabsContent
+            value="discrete"
+            className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden data-[state=inactive]:hidden"
+          >
+            {activeDiscrete && (
+              <div className="shrink-0 space-y-1 rounded-lg border bg-card px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3 font-medium">
+                  <span>周期: {String(activeDiscrete.rebalance_spec || "")}</span>
+                  <span>
+                    Rex_ann (Top-Mkt):{" "}
+                    {fmtPct(activeDiscrete.excess_market?.ann_return)}
+                  </span>
+                  <span>
+                    SR_month: {fmtNum(activeDiscrete.excess_market?.monthly_sharpe, 2)}
+                  </span>
+                  <span>
+                    Turnover_month: {fmtPct(activeDiscrete.monthly_turnover)}
+                  </span>
+                  <span>
+                    MaxDD_month:{" "}
+                    {fmtPct(activeDiscrete.excess_market?.monthly_max_drawdown)}
+                  </span>
+                </div>
+                {activeDiscrete.phase_robustness && (
+                  <div className="text-[11px] text-muted-foreground">
+                    全相位稳健带 ({String(activeDiscrete.phase_robustness.n_phases)} offsets):{" "}
+                    Rex_ann 均值{" "}
+                    {fmtPct(activeDiscrete.phase_robustness.rex_ann?.mean)} [
+                    {fmtPct(activeDiscrete.phase_robustness.rex_ann?.min)} ~{" "}
+                    {fmtPct(activeDiscrete.phase_robustness.rex_ann?.max)}] | SR_month 均值{" "}
+                    {fmtNum(activeDiscrete.phase_robustness.sr_month?.mean, 2)} [
+                    {fmtNum(activeDiscrete.phase_robustness.sr_month?.min, 2)} ~{" "}
+                    {fmtNum(activeDiscrete.phase_robustness.sr_month?.max, 2)}]
+                  </div>
+                )}
+              </div>
+            )}
+            <ServerDataTable
+              runId={run.id}
+              tableName="discrete_monthly"
+              title={`${selectedFactor} 离散调仓月度明细`}
+              columns={DISCRETE_MONTHLY_COLS}
+              factor={selectedFactor}
+              defaultSortBy="month"
+              defaultSortDir="asc"
+              fillHeight
+            />
+          </TabsContent>
+        )}
 
         <TabsContent
           value="logs"

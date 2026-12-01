@@ -10,13 +10,16 @@ import numpy as np
 import pytest
 
 from mbt.factor import (
+  DiscreteRebalanceAnalysis,
   Factor,
   FactorReport,
   MultiFactorReport,
+  compute_discrete_rebalance_analysis,
   compute_forward_returns,
   compute_ic_series,
   compute_quantile_analysis,
   evaluate_panel,
+  parse_discrete_rebalance,
 )
 from mbt.select.panel import Panel
 
@@ -259,3 +262,144 @@ def test_factor_evaluation_performance_baseline():
   elapsed = time.perf_counter() - t0
   assert isinstance(rep, FactorReport)
   assert elapsed < 3.0, f"Factor evaluation took too long: {elapsed:.2f}s"
+
+
+def test_discrete_rebalance_buy_and_hold_drift_turnover_and_cost():
+  # 4 stocks, 5 bars; entry="close" (entry_lag=1 -> d_start = s + 1)
+  # Bar 0->1: stock 2 doubles (+100%), stock 3 flat (0%) -> Q2=[2,3] drift from [0.5,0.5] to [2/3,1/3]
+  # Bar 1->2: stock 2 flat (0%), stock 3 +50% -> Q2 return = (1/3)*0.5 = 1/6, weight drifts to [4/7, 3/7]
+  # Rebalance at s=2 -> d_start=3: Q2 stays [2,3] -> turnover T_1 = 0.5*(|0.5-4/7|+|0.5-3/7|) = 1/14
+  dates = np.array(
+    [
+      np.datetime64("2024-01-02"),
+      np.datetime64("2024-01-03"),
+      np.datetime64("2024-01-04"),
+      np.datetime64("2024-01-05"),
+      np.datetime64("2024-01-08"),
+    ]
+  )
+  close = np.array([
+    [10.0, 10.0, 10.0, 10.0, 10.0],
+    [10.0, 10.0, 10.0, 10.0, 10.0],
+    [10.0, 20.0, 20.0, 20.0, 20.0],
+    [10.0, 10.0, 15.0, 15.0, 15.0],
+  ], dtype=np.float64)
+  panel = Panel(
+    {
+      "ts": np.tile(dates, (4, 1)),
+      "open": close.copy(),
+      "high": close.copy(),
+      "low": close.copy(),
+      "close": close.copy(),
+      "raw_close": close.copy(),
+      "volume": np.full((4, 5), 1e6, dtype=np.float64),
+      "limited": np.zeros((4, 5), dtype=np.int32),
+    },
+    ["SH600000", "SH600001", "SH600002", "SH600003"],
+    5,
+  )
+  factor_mat = np.repeat(np.array([[1.0], [2.0], [3.0], [4.0]]), 5, axis=1)
+  fwd_set = compute_forward_returns(panel, periods=(1, 2), entry="close", exclude_limit=False)
+
+  dr_zero_cost = compute_discrete_rebalance_analysis(
+    dates,
+    factor_mat,
+    fwd_set,
+    2,
+    n_quantiles=2,
+    cost_bps=0.0,
+  )
+  assert isinstance(dr_zero_cost, DiscreteRebalanceAnalysis)
+  assert "long_short" not in dr_zero_cost.to_dict()
+  assert dr_zero_cost.avg_rebalance_turnover == pytest.approx(1.0 / 14.0, rel=1e-6)
+  # Total top return across bars 1..4: (1 + 0.5) * (1 + 1/6) - 1 = 0.75
+  assert dr_zero_cost.top.total_return == pytest.approx(0.75, rel=1e-6)
+
+  # Now test exact rebalance-day cost deduction when swapping completely from [2,3] to [0,1] at s=2 (d_start=3)
+  swap_factor = factor_mat.copy()
+  swap_factor[:, 2:] = np.array([[4.0], [3.0], [2.0], [1.0]])
+  dr_with_cost = compute_discrete_rebalance_analysis(
+    dates,
+    swap_factor,
+    fwd_set,
+    2,
+    n_quantiles=2,
+    cost_bps=50.0,
+  )
+  assert dr_with_cost.avg_rebalance_turnover == pytest.approx(1.0, rel=1e-6)
+  # On bar 3 (gross return 0.0), cost = 2 * 1.0 * 50 * 1e-4 = 0.01 -> total = (1 + 0.75) * (1 - 0.01) - 1
+  assert dr_with_cost.top.total_return == pytest.approx(1.75 * 0.99 - 1.0, rel=1e-6)
+
+
+def test_discrete_rebalance_month_and_phase_robustness():
+  # Multi-month weekday trading calendar across 5 months (~110 bars)
+  bdates = np.arange(np.datetime64("2024-01-02"), np.datetime64("2024-06-05"))
+  bdates = bdates[np.isin(np.arange(len(bdates)) % 7, [0, 1, 2, 3, 4])]
+  bars = len(bdates)
+  n_objs = 20
+  rates = np.array([-0.002 + i * 0.0004 for i in range(n_objs)], dtype=np.float64)
+  t_idx = np.arange(bars, dtype=np.float64)[None, :]
+  open_ = 10.0 * np.power(1.0 + rates[:, None], t_idx)
+  close = open_ * (1.0 + 0.2 * rates[:, None])
+  panel = Panel(
+    {
+      "ts": np.tile(bdates, (n_objs, 1)),
+      "open": open_,
+      "high": np.maximum(open_, close) * 1.005,
+      "low": np.minimum(open_, close) * 0.995,
+      "close": close,
+      "raw_close": close,
+      "volume": np.full((n_objs, bars), 1e6),
+      "limited": np.zeros((n_objs, bars), dtype=np.int32),
+    },
+    [f"SH60{i:04d}" for i in range(n_objs)],
+    bars,
+  )
+
+  # Make signal noisy/oscillating so different offsets can produce phase sensitivity warning (warning-only!)
+  rng = np.random.default_rng(123)
+  base_sig = np.repeat(np.arange(n_objs, dtype=np.float64)[:, None], bars, axis=1)
+  base_sig[:, ::20] = rng.normal(0.0, 1.0, size=(n_objs, len(range(0, bars, 20))))
+
+  class SigFactor(Factor):
+    name = "sig"
+    def compute(self, p: Panel) -> np.ndarray:
+      return base_sig[:, : p.bars]
+
+  rep_20 = evaluate_panel(
+    SigFactor(),
+    panel,
+    periods=(1, 5),
+    primary_period=5,
+    discrete_rebalance=20,
+    causality_check=False,
+  )
+  assert isinstance(rep_20, FactorReport)
+  dr20 = rep_20.discrete_rebalance
+  assert dr20 is not None
+  assert dr20.rebalance_spec == "20d"
+  assert dr20.phase_robustness is not None
+  assert dr20.phase_robustness["n_phases"] == 20
+  assert len(dr20.monthly_records) >= 4
+  assert any("start-date sensitivity" in w for w in rep_20.diagnostics["warnings"])
+
+  # Monthly schedule
+  rep_m = evaluate_panel(
+    SigFactor(),
+    panel,
+    periods=(1, 5),
+    primary_period=5,
+    discrete_rebalance="month",
+    causality_check=False,
+  )
+  assert isinstance(rep_m, FactorReport)
+  drm = rep_m.discrete_rebalance
+  assert drm is not None
+  assert drm.rebalance_spec == "month"
+  assert drm.phase_robustness is None
+  assert drm.n_months >= 4
+
+  with pytest.raises(ValueError, match="discrete_rebalance"):
+    parse_discrete_rebalance(0)
+  with pytest.raises(ValueError, match="Invalid discrete_rebalance"):
+    parse_discrete_rebalance("weekly")

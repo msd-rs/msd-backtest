@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from mbt.factor.preprocess import (
+  combine_factors,
   compute_log_mktcap,
   neutralize,
   preprocess_factor,
@@ -144,3 +145,88 @@ def test_preprocess_factor_pipeline_validation():
     preprocess_factor(mat, neutralize_modes=("sector_unknown",))
   with pytest.raises(ValueError, match="Invalid standardize"):
     preprocess_factor(mat, standardize_method="minmax")
+
+
+def test_combine_equal_zscore_default_winsor_and_respects_explicit_winsor():
+  rng = np.random.default_rng(42)
+  n_objs, bars = 120, 6
+  f1 = rng.normal(0.0, 1.0, size=(n_objs, bars))
+  f2 = rng.normal(10.0, 5.0, size=(n_objs, bars))
+  # Inject an extreme outlier on f1; with user_winsorize="none", equal_zscore must apply 1%-99% percentile
+  f1[0, 0] = 1000.0
+
+  comp_default, meta_default = combine_factors(
+    {"f1": f1, "f2": f2},
+    method="equal_zscore",
+    user_winsorize="none",
+    user_standardize="none",
+  )
+  assert meta_default["effective_winsorize"] == "percentile(1%-99%)"
+  assert meta_default["effective_standardize"] == "zscore"
+  assert "winsorize(percentile 1%-99%)" in meta_default["pipeline"]
+  assert comp_default.shape == (n_objs, bars)
+  assert np.allclose(np.nanmean(comp_default, axis=0), 0.0, atol=1e-6)
+
+  # Must match explicit 1%-99% percentile winsorize -> zscore -> average -> zscore
+  ref = standardize(
+    0.5 * (
+      standardize(winsorize(f1, "percentile", pct_low=0.01, pct_high=0.99), "zscore")
+      + standardize(winsorize(f2, "percentile", pct_low=0.01, pct_high=0.99), "zscore")
+    ),
+    "zscore",
+  )
+  assert np.allclose(comp_default, ref, atol=1e-10)
+  assert comp_default[0, 0] < 4.0
+
+  # When user explicitly winsorized with mad, equal_zscore must NOT override it with percentile
+  f1_mad = winsorize(f1, method="mad")
+  f2_mad = winsorize(f2, method="mad")
+  comp_mad, meta_mad = combine_factors(
+    {"f1": f1_mad, "f2": f2_mad},
+    method="equal_zscore",
+    user_winsorize="mad",
+    user_standardize="none",
+  )
+  assert meta_mad["effective_winsorize"] == "mad"
+  assert "user_winsorize(mad)" in meta_mad["pipeline"]
+  assert "percentile" not in meta_mad["pipeline"]
+  assert np.all(np.isfinite(comp_mad))
+
+
+def test_combine_equal_rank_and_min_ratio_and_fail_fast():
+  rng = np.random.default_rng(7)
+  n_objs, bars = 24, 5
+  f1 = rng.normal(0.0, 1.0, size=(n_objs, bars))
+  f2 = rng.normal(0.0, 1.0, size=(n_objs, bars))
+  f3 = rng.normal(0.0, 1.0, size=(n_objs, bars))
+  # Row 0 only has 1/3 finite values; Row 1 has 2/3 finite values
+  f2[0, :] = np.nan
+  f3[0, :] = np.nan
+  f3[1, :] = np.nan
+
+  ind_codes = np.array([1] * 12 + [2] * 12, dtype=np.float64)
+  comp, meta = combine_factors(
+    {"f1": f1, "f2": f2, "f3": f3},
+    method="equal_rank",
+    min_ratio=0.5,
+    neutralize_modes=("industry",),
+    industry_codes=ind_codes,
+  )
+  assert meta["name"] == "composite_equal_rank"
+  assert meta["min_valid_factors"] == 2
+  # Row 0 (1/3 < 2) must be NaN; Row 1 (2/3 >= 2) must be finite
+  assert np.all(np.isnan(comp[0, :]))
+  assert np.all(np.isfinite(comp[1, :]))
+
+  with pytest.raises(ValueError, match="at least 2 factors"):
+    combine_factors({"only_one": f1}, method="equal_zscore")
+  with pytest.raises(ValueError, match="combine_min_ratio"):
+    combine_factors({"f1": f1, "f2": f2}, method="equal_zscore", min_ratio=0.0)
+  with pytest.raises(ValueError, match="Invalid combine method"):
+    combine_factors({"f1": f1, "f2": f2}, method="ic_weighted")
+  with pytest.raises(ValueError, match="0 finite values"):
+    combine_factors(
+      {"f1": np.full((5, 3), np.nan), "f2": f2[:5, :3]},
+      method="equal_zscore",
+      min_ratio=1.0,
+    )

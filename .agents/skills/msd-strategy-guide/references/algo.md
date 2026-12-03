@@ -62,3 +62,49 @@ with al.Context(groups=100):
         r2 = al.CC_RANK(data2)  # local shadow groups=10
     r3 = al.CC_RANK(data3)  # auto restore to groups=100
 ```
+
+# Large-Array Memory Pool (`memory_pool`)
+
+`alpha.memory_pool` installs a bounded LRU NumPy data allocator (`PyDataMem_SetHandler`) for the current thread / async context. 
+
+## When to Enable by Data Scale
+
+Estimate the size of a single `float64` panel buffer as `array_bytes = groups * bars * 8`:
+
+| Single Array Size (`groups * bars * 8`) | Typical Workload | Recommendation | Why |
+|---|---|---|---|
+| **`>= 32 MiB`** (e.g., `5000 × >= 850` bars) | Full A-share multi-year panels (`~38–95 MiB`) | **Strongly recommended** | Avoids Linux glibc `> 32 MiB` `mmap`/`munmap` page-fault and TLB-shootdown contention across Rayon threads (~2.4x–2.6x faster on `SUM`/`MA`/`STDDEV` at 24 threads) |
+| **`1 MiB – 32 MiB`** (e.g., `500 × 1000` or `5000 × 250`) | Sub-universe or 1-year full-market panels | **Optional** | Modest speedup when a multi-operator pipeline allocates many concurrent intermediates |
+| **`< 1 MiB`** (e.g., `1 × 1000` or `50 × 500`) | Single-stock CTA or small backtests | **Not needed** | Arrays below `min_mb` (default `1.0 MiB`) bypass the pool automatically |
+
+## Nesting Best Practice: `memory_pool` Outer, `Context` Inner
+
+Keep `al.memory_pool` as the **outer, coarse-grained** resource scope (e.g., an entire factor pipeline, selector run, or `prepare()`), and `al.Context` as the **inner, fine-grained** calculation scope. This lets hot physical pages stay cached and be reused across multiple `Context` switches.
+
+```python
+import alpha as al
+
+# Recommended: coarse-grained memory_pool outside, fine-grained Context inside
+with al.memory_pool(max_mb=512, min_mb=1):
+  with al.Context(groups=n_objs, flags=al.FLAG_SKIP_NAN, start=0, end=bars):
+    z = (close - al.MA(close, 20)) / al.STDDEV(close, 20)
+  with al.Context(groups=n_objs, flags=0, start=0, end=bars):
+    ranked = al.CC_RANK(z)
+# Idle cached pages are released back to the OS on exiting the outer block
+
+# Single-line form: left = outer, right = inner
+with al.memory_pool(max_mb=512), al.Context(groups=5000, flags=al.FLAG_SKIP_NAN):
+  signal = (close - al.MA(close, 20)) / al.STDDEV(close, 20)
+```
+
+Avoid putting `with al.memory_pool():` **inside** a short-lived `with al.Context():` loop when `clear_on_exit=True` (the default), as exiting each iteration immediately flushes the cache and re-triggers OS `mmap` page faults on the next iteration:
+
+```python
+# Anti-pattern: repeatedly enters/exits memory_pool inside a tight loop
+for col in columns:
+  with al.Context(groups=5000):
+    with al.memory_pool(max_mb=512):  # flushes cache every iteration!
+      out[col] = al.MA(col, 20)
+```
+
+> Nested `with al.memory_pool():` blocks in the same thread or `asyncio` task are safely re-entrant: inner exits restore the outer configuration without clearing cached buffers; only the outermost exit clears the pool when `clear_on_exit=True`.

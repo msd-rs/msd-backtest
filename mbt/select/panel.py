@@ -232,6 +232,167 @@ class Panel:
       out = fn(*args, **kwargs)
     return np.asarray(out).reshape(self.n_objs, self.bars)
 
+  def backfill(self, data: str | np.ndarray) -> np.ndarray:
+    """Forward-fill NaN entries along each stock's time axis using ``al.BACKFILL``.
+
+    Args:
+      data: Column name in this panel, 2D array of shape ``(n_objs, bars)``,
+        or 1D flat block buffer of length ``n_objs * bars``.
+
+    Returns:
+      Contiguous ``float64`` array of shape ``(n_objs, bars)`` with NaNs forward-filled
+      per stock (leading NaNs before the first finite value remain NaN).
+    """
+    if isinstance(data, str):
+      raw = self.column(data)
+    else:
+      raw = data
+    arr = np.asarray(raw, dtype=np.float64)
+    if arr.ndim == 2:
+      if arr.shape != (self.n_objs, self.bars):
+        raise ValueError(
+          f"backfill shape mismatch: expected ({self.n_objs}, {self.bars}), got {arr.shape}"
+        )
+    elif arr.ndim == 1:
+      expected = self.n_objs * self.bars
+      if arr.size != expected:
+        raise ValueError(
+          f"backfill length mismatch: expected {expected}, got {arr.size}"
+        )
+      arr = arr.reshape(self.n_objs, self.bars)
+    else:
+      raise ValueError(f"backfill expected 1D or 2D array, got {arr.ndim}D")
+
+    if self.n_objs == 0 or self.bars == 0:
+      return np.empty((self.n_objs, self.bars), dtype=np.float64)
+    flat = np.ascontiguousarray(arr, dtype=np.float64).reshape(-1)
+    with al.Context(groups=self.n_objs, flags=0):
+      filled = al.BACKFILL(flat)
+    return np.asarray(filled, dtype=np.float64).reshape(self.n_objs, self.bars)
+
+  @staticmethod
+  def _missing_mask(arr: np.ndarray) -> np.ndarray:
+    """Return boolean mask of missing/NaT/NaN elements across common NumPy dtypes."""
+    if arr.dtype.kind in ("M", "m"):
+      return np.isnat(arr)
+    if arr.dtype.kind in ("f", "c"):
+      return ~np.isfinite(arr)
+    if arr.dtype == object:
+      return np.vectorize(lambda x: x is None or x != x, otypes=[bool])(arr)
+    return np.zeros(arr.shape, dtype=bool)
+
+  def change_points(
+    self,
+    col: str = "report_ts",
+    *,
+    include_initial: bool = False,
+  ) -> tuple[np.ndarray, np.ndarray]:
+    """Detect sparse ``(row_idx, bar_idx)`` coordinates where a panel column changes.
+
+    Safely handles ``NaT != NaT`` and ``NaN != NaN`` semantics so consecutive missing
+    values never trigger spurious change events.
+
+    Args:
+      col: Column name to monitor (default ``"report_ts"``).
+      include_initial: If ``True``, also include bar ``0`` when non-missing.
+
+    Returns:
+      Tuple ``(row_indices, bar_indices)`` of 1D integer arrays marking every cell
+      where ``col`` becomes non-missing or changes to a new non-missing value.
+    """
+    arr = self.column(col)
+    changed = np.zeros((self.n_objs, self.bars), dtype=bool)
+    if include_initial and self.bars >= 1 and self.n_objs >= 1:
+      changed[:, 0] = ~self._missing_mask(arr[:, 0])
+    if self.bars >= 2 and self.n_objs >= 1:
+      cur = arr[:, 1:]
+      prv = arr[:, :-1]
+      miss_cur = self._missing_mask(cur)
+      miss_prv = self._missing_mask(prv)
+      changed[:, 1:] = (~miss_cur) & (miss_prv | (cur != prv))
+    row_idx, bar_idx = np.nonzero(changed)
+    return row_idx, bar_idx
+
+  def month_end_indices(self) -> np.ndarray:
+    """Return 1D integer bar indices of month-end trading bars in ``timeline()``.
+
+    Strictly causal on truncated panels: interior bars are marked when the next bar
+    enters a new calendar month, and only the final bar is checked via
+    ``np.is_busday`` / ``np.busday_offset`` to determine whether it ends the month.
+    """
+    if "ts" not in self._columns:
+      raise ValueError("cannot compute month_end_indices without 'ts' column")
+    tl = self.timeline()
+    t = tl.shape[0]
+    if t == 0:
+      return np.empty(0, dtype=np.intp)
+    dates = tl.astype("datetime64[D]")
+    months = dates.astype("datetime64[M]")
+    mask = np.zeros(t, dtype=bool)
+    if t > 1:
+      mask[:-1] = months[1:] != months[:-1]
+    last_d = dates[-1]
+    if np.is_busday(last_d):
+      nxt = np.busday_offset(last_d, 1, roll="forward")
+      if nxt.astype("datetime64[M]") != last_d.astype("datetime64[M]"):
+        mask[-1] = True
+    return np.flatnonzero(mask)
+
+  def expand_bars(
+    self,
+    values: np.ndarray,
+    bar_indices: np.ndarray,
+    *,
+    backfill: bool = True,
+  ) -> np.ndarray:
+    """Expand a compact ``(n_objs, m)`` array at ``bar_indices`` to ``(n_objs, bars)``.
+
+    Args:
+      values: Compact array of shape ``(n_objs, len(bar_indices))``.
+      bar_indices: Strictly increasing 1D bar indices within ``[0, bars)``.
+      backfill: When ``True`` (default), forward-fills on the compact ``(n_objs, m)``
+        matrix via ``al.BACKFILL`` and maps every bar to the latest index ``<= bar``.
+        Bars prior to ``bar_indices[0]`` remain ``NaN``.
+
+    Returns:
+      Daily ``float64`` array of shape ``(n_objs, bars)``.
+    """
+    idx = np.asarray(bar_indices, dtype=np.intp)
+    if idx.ndim != 1:
+      raise ValueError(f"bar_indices must be 1D, got {idx.ndim}D")
+    if idx.size > 0:
+      if idx[0] < 0 or idx[-1] >= self.bars:
+        raise ValueError(
+          f"bar_indices out of bounds [0, {self.bars}): min={int(idx.min())}, max={int(idx.max())}"
+        )
+      if idx.size > 1 and not np.all(idx[1:] > idx[:-1]):
+        raise ValueError("bar_indices must be strictly increasing")
+
+    vals = np.asarray(values, dtype=np.float64)
+    if vals.shape != (self.n_objs, idx.size):
+      raise ValueError(
+        f"values shape mismatch: expected ({self.n_objs}, {idx.size}), got {vals.shape}"
+      )
+
+    out = np.full((self.n_objs, self.bars), np.nan, dtype=np.float64)
+    if idx.size == 0 or self.n_objs == 0 or self.bars == 0:
+      return out
+    if not backfill:
+      out[:, idx] = vals
+      return out
+
+    with al.Context(groups=self.n_objs, flags=0):
+      m_ff = np.asarray(
+        al.BACKFILL(np.ascontiguousarray(vals, dtype=np.float64).reshape(-1)),
+        dtype=np.float64,
+      ).reshape(self.n_objs, idx.size)
+    bar_to_m = np.searchsorted(idx, np.arange(self.bars), side="right") - 1
+    valid_b = bar_to_m >= 0
+    if np.any(valid_b):
+      b_start = int(np.argmax(valid_b))
+      out[:, b_start:] = m_ff[:, bar_to_m[b_start:]]
+    return out
+
   # ---------------------------------------------------------------- 截面与导出
 
   def resample(self, freq: str = "1M") -> Panel:

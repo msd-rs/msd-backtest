@@ -108,3 +108,29 @@ for col in columns:
 ```
 
 > Nested `with al.memory_pool():` blocks in the same thread or `asyncio` task are safely re-entrant: inner exits restore the outer configuration without clearing cached buffers; only the outermost exit clears the pool when `clear_on_exit=True`.
+>
+> Note: `mbt.factor.evaluate_panel()` automatically enables `al.memory_pool` for panels `>= 32 MiB` (configurable via `ALPHA_MEM_POOL_MB`, default `2048`). Still follow Amdahl's Law: eliminate Python loops first (see `./performance.md`), otherwise `memory_pool` yields negligible speedup; for full A-share multi-factor pipelines use `max_mb=2048` or higher to avoid cache evictions.
+
+---
+
+# Common NumPy Anti-Patterns -> `alpha` / `Panel` Replacements
+
+Prefer `alpha` (Rust+Rayon parallel) and `Panel` built-in primitives over hand-rolled NumPy loops/workarounds:
+
+| Task | ❌ Slow Hand-Rolled Pattern | ✅ Fast `alpha` / `Panel` Replacement |
+|---|---|---|
+| Row-wise forward-fill | `np.maximum.accumulate` + `take_along_axis` | `panel.backfill(arr)` or `al.BACKFILL(flat)` (~20x faster) |
+| Cross-sectional rank | Per-day `np.argsort` loop | `al.CC_RANK(flat)` (averages ties, NaN-safe) |
+| Cross-sectional z-score (`ddof=0`) | Per-day `nansum` / `nanstd` | `al.CC_ZSCORE(flat) * np.sqrt(cnt / np.maximum(cnt - 1, 1))` (`CC_ZSCORE` uses `ddof=1`; multiply by $\sqrt{n/(n-1)}$ for `ddof=0`) |
+| Rolling max / min / sum / count | Python slices or `np.lib.stride_tricks` | `al.HHV`, `al.LLV`, `al.SUM`, `al.COUNT`, `al.REF` |
+| Event change detection (`report_ts`) | `for g in range(n): r[1:] != r[:-1]` (`NaT != NaT` bug!) | `panel.change_points("report_ts")` |
+| Month-end align & expand | Daily `np.is_busday` loop + daily `ffill` | `me = panel.month_end_indices()`, `panel.expand_bars(mat_m, me)` |
+
+## Critical `flags` Semantics (`FLAG_SKIP_NAN` vs `flags=0`)
+
+Choosing the wrong `alpha.Context(flags=...)` silently changes rolling window behavior:
+
+- `al.FLAG_STRICTLY_CYCLE`: returns `NaN` until the window has `periods` bars.
+- `al.FLAG_SKIP_NAN`: **skips `NaN` entries and stretches the lookback further back in physical bars** (useful for ignoring suspended days in trading indicators, **WRONG** for fixed physical calendar windows such as "max close over prior 250 panel bars").
+- `flags=0`: fixed physical bar window (`min(t + 1, window)` bars). To compute exact fixed-window `HHV`/`SUM` with missing values ignored without stretching the window, set invalid values to `0.0` (with positive values) and run `al.HHV` / `al.SUM` under `flags=0`, alongside an explicit valid-count `al.SUM(valid.astype(np.float64), window)`.
+- **Contiguity requirement**: `panel.slice()` returns non-contiguous 2D views. Always pass `np.ascontiguousarray(arr).reshape(-1)` when calling `al.*` directly (or use `panel.compute()` / `panel.backfill()`).

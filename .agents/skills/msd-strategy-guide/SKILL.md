@@ -69,9 +69,10 @@ You can inspect or import templates directly via `from mbt import strategy_templ
 
 # Optimize Strategy
 
-When you had written a strategy, user may ask you to need optimize it, such as adjust the parameters, choose time range, etc. You should read the [guide of optimize](./references/optimize.md) to do that.
+- **Strategy return / parameter iteration**: When the user asks to optimize strategy performance, adjust parameters, or iterate across backtest rounds, read [guide of optimize](./references/optimize.md).
+- **Computation performance & vectorization**: When writing full-market (`A_STOCKS*`) multi-factor families, event factors, rolling regressions, or speeding up slow `compute()` / `prepare()` pipelines (> 3 s), read [performance guide](./references/performance.md) and [algo reference](./references/algo.md).
 
-If the user has not explicitly asked you to optimize, please do not do so on your own.
+If the user has not explicitly asked you to optimize trading parameters, do not tune strategy parameters on your own.
 
 # Register Strategy & Share Link with `mbt.server`
 

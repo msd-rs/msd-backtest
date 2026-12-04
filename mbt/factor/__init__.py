@@ -16,6 +16,7 @@ from .expr import (
 from .factor import (
   Factor,
   check_factor_causality,
+  check_factor_performance,
   check_factor_source,
   load_factor,
   normalize_factor_output,
@@ -62,6 +63,7 @@ __all__ = [
   "QuantileMetrics",
   "build_tradability_masks",
   "check_factor_causality",
+  "check_factor_performance",
   "check_factor_source",
   "combine_factors",
   "compile_expression",

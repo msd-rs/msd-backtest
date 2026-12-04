@@ -290,6 +290,173 @@ def check_factor_source(
   return visitor.errors
 
 
+class _FactorPerformanceVisitor(ast.NodeVisitor):
+  """Non-blocking AST visitor detecting common factor performance & NaT anti-patterns."""
+
+  def __init__(self, filename: str = "<factor>"):
+    self.filename = filename
+    self.warnings: list[str] = []
+
+  def visit_FunctionDef(self, node: ast.FunctionDef):
+    self._check_function(node)
+    self.generic_visit(node)
+
+  def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
+    self._check_function(node)
+    self.generic_visit(node)
+
+  def _add_warning(self, node: ast.AST, msg: str) -> None:
+    lineno = getattr(node, "lineno", "?")
+    full = f"{self.filename}:{lineno}: {msg}"
+    if full not in self.warnings:
+      self.warnings.append(full)
+
+  @staticmethod
+  def _call_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Attribute):
+      return func.attr
+    if isinstance(func, ast.Name):
+      return func.id
+    return None
+
+  @staticmethod
+  def _dotted_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+      return node.id
+    if isinstance(node, ast.Attribute):
+      base = _FactorPerformanceVisitor._dotted_name(node.value)
+      return f"{base}.{node.attr}" if base else node.attr
+    return None
+
+  def _check_function(self, func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    max_acc_node: ast.AST | None = None
+    take_along_node: ast.AST | None = None
+    has_isnat_or_cp = False
+    report_ts_vars: set[str] = set()
+    stock_count_vars: set[str] = set()
+
+    for node in ast.walk(func_node):
+      if isinstance(node, ast.Call):
+        cname = self._call_name(node)
+        dname = self._dotted_name(node.func)
+        if dname and dname.endswith("maximum.accumulate"):
+          max_acc_node = max_acc_node or node
+        if cname == "take_along_axis":
+          take_along_node = take_along_node or node
+        if cname in ("isnat", "change_points") or (cname and ("is_missing" in cname or "nat" in cname.lower())):
+          has_isnat_or_cp = True
+        if cname == "einsum" and node.args:
+          first = node.args[0]
+          if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            subscripts = first.value.split("->", 1)[0]
+            if subscripts.count(",") >= 2 and not any(kw.arg == "optimize" for kw in node.keywords):
+              self._add_warning(
+                node,
+                "[PERF ADVISORY] 3+ operand np.einsum without optimize=True can be 10x slower "
+                "than BLAS matmul. Consider splitting full-window solves and using `Vp @ XX` "
+                "(or pass `optimize=True`).",
+              )
+
+      if isinstance(node, ast.Assign):
+        col = _FactorAntiPatternVisitor._extract_panel_column_name(node.value)
+        if col == "report_ts":
+          for t in node.targets:
+            if isinstance(t, ast.Name):
+              report_ts_vars.add(t.id)
+        if isinstance(node.value, ast.Subscript) and isinstance(node.value.value, ast.Name):
+          if node.value.value.id in report_ts_vars or node.value.value.id == "report_ts":
+            for t in node.targets:
+              if isinstance(t, ast.Name):
+                report_ts_vars.add(t.id)
+        # Track n = panel.n_objs / n, t = panel.n_objs, panel.bars / n = len(panel) / n, t = close.shape
+        if isinstance(node.value, ast.Tuple) and len(node.targets) == 1 and isinstance(node.targets[0], (ast.Tuple, ast.List)):
+          for tgt, val in zip(node.targets[0].elts, node.value.elts):
+            if isinstance(tgt, ast.Name) and isinstance(val, ast.Attribute) and val.attr == "n_objs":
+              stock_count_vars.add(tgt.id)
+        elif isinstance(node.value, ast.Attribute) and node.value.attr == "n_objs":
+          for t in node.targets:
+            if isinstance(t, ast.Name):
+              stock_count_vars.add(t.id)
+        elif isinstance(node.value, ast.Call) and self._call_name(node.value) == "len":
+          if len(node.value.args) == 1 and isinstance(node.value.args[0], ast.Name) and node.value.args[0].id == "panel":
+            for t in node.targets:
+              if isinstance(t, ast.Name):
+                stock_count_vars.add(t.id)
+        elif isinstance(node.value, ast.Attribute) and node.value.attr == "shape":
+          for t in node.targets:
+            if isinstance(t, (ast.Tuple, ast.List)) and t.elts and isinstance(t.elts[0], ast.Name):
+              stock_count_vars.add(t.elts[0].id)
+
+    # 1. Hand-rolled forward-fill
+    if max_acc_node is not None and take_along_node is not None:
+      self._add_warning(
+        take_along_node,
+        "[PERF ADVISORY] Hand-rolled forward-fill (`maximum.accumulate` + `take_along_axis`) "
+        "detected. Use `panel.backfill(arr)` or `al.BACKFILL` for ~20x parallel speedup.",
+      )
+
+    # 2. Unprotected report_ts != comparison (NaT != NaT trap)
+    if (report_ts_vars or any(isinstance(n, ast.Name) and n.id == "report_ts" for n in ast.walk(func_node))) and not has_isnat_or_cp:
+      for node in ast.walk(func_node):
+        if isinstance(node, ast.Compare) and any(isinstance(op, ast.NotEq) for op in node.ops):
+          self._add_warning(
+            node,
+            "[PERF/CORRECTNESS ADVISORY] `report_ts` comparison using `!=` without `np.isnat` "
+            "or `panel.change_points()`: in NumPy, `NaT != NaT` is `True` and causes spurious "
+            "iterations/events. Use `panel.change_points('report_ts')` instead.",
+          )
+          break
+
+    # 3. Per-stock Python loop inside compute/_compute
+    if func_node.name in ("compute", "_compute"):
+      for node in ast.walk(func_node):
+        if (
+          isinstance(node, ast.For)
+          and isinstance(node.iter, ast.Call)
+          and self._call_name(node.iter) == "range"
+          and len(node.iter.args) == 1
+        ):
+          bound = node.iter.args[0]
+          is_stock_loop = (
+            (isinstance(bound, ast.Attribute) and bound.attr == "n_objs")
+            or (isinstance(bound, ast.Name) and bound.id in stock_count_vars)
+          )
+          if is_stock_loop:
+            self._add_warning(
+              node,
+              "[PERF ADVISORY] Per-stock Python loop (`for ... in range(n_objs)`) inside "
+              f"`{func_node.name}` bottlenecks on CPython overhead. Vectorize with "
+              "`panel.change_points()`, `al.*`, or NumPy indexing.",
+            )
+            break
+
+
+def check_factor_performance(
+  source: str,
+  filename: str = "<factor>",
+) -> list[str]:
+  """Statically inspect Factor source for common performance and ``NaT`` anti-patterns.
+
+  Unlike :func:`check_factor_source`, this helper never raises and returns
+  non-blocking advisory warnings suitable for logging during factor loading.
+
+  Args:
+    source: Python source text.
+    filename: File path or identifier for diagnostic formatting.
+
+  Returns:
+    List of advisory warning messages.
+  """
+  try:
+    tree = ast.parse(source, filename=filename)
+  except Exception:
+    return []
+  visitor = _FactorPerformanceVisitor(filename=filename)
+  visitor.visit(tree)
+  return visitor.warnings
+
+
 def normalize_factor_output(
   raw: np.ndarray | dict[str, np.ndarray],
   n_objs: int,
@@ -542,6 +709,8 @@ def load_factor(
   with open(path, "r", encoding="utf-8") as f:
     source = f.read()
   check_factor_source(source, filename=path, fail_fast=True)
+  for perf_warn in check_factor_performance(source, filename=path):
+    logger.warning(perf_warn)
 
   dir_path = os.path.dirname(path)
   if dir_path not in sys.path:

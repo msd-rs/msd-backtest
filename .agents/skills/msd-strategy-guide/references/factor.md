@@ -99,6 +99,11 @@ uv run python -m mbt.factor strategy/demo_factor.py \
 3. **A-Share Tradability & Non-Inflating Quantile Returns**:
    - Default `--entry next_open` aligns signal at bar `t` close with entry at bar `t+1` open (matching `PortfolioStrategy(exec_mode="next_open")`) and excludes suspended & limit-up (`limited == 1`) entries.
    - Quantile NAV curves use overlapping equal-weight **tranches** (`1/p` capital rolled daily) so multi-day periods (`5d`, `10d`, `20d`) never suffer overlapping compounding inflation.
+4. **Engineering & Performance Guardrails**:
+   - Set `warmup_bars` to cover the **longest** rolling lookback across all factors (including monthly windows, e.g., 36-month rolling regression needs `warmup_bars >= 750`).
+   - `panel.slice()` (used by the causality probe) produces **non-contiguous** 2D views: pass `np.ascontiguousarray(arr).reshape(-1)` to raw `al.*` calls, and guard array slices for short panels (`t <= window`), or use `panel.compute()`, `panel.backfill()`, `panel.change_points()`, `panel.month_end_indices()`, and `panel.expand_bars()`.
+   - Never compare `report_ts` with raw `!=` (`NaT != NaT` is `True` in NumPy); always use `panel.change_points("report_ts")`.
+   - When evaluating full-market (`A_STOCKS*`) multi-factor families, event factors, or rolling regressions (or when `compute()` > 3 s), read [Performance Optimization Guide](./performance.md) and ensure `check_factor_performance` reports zero advisories.
 
 ---
 

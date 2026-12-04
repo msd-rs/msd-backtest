@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from typing import Any, Sequence
 
+import alpha as al
 import numpy as np
 
 from mbt.factor.expr import ExpressionFactor, load_expression_file
@@ -362,6 +364,23 @@ def _evaluate_single_factor(
   )
 
 
+def _auto_memory_pool(n_objs: int, bars: int) -> contextlib.AbstractContextManager[Any]:
+  """Enable an outer ``al.memory_pool`` automatically for large panels (>= 32 MiB)."""
+  array_bytes = int(n_objs) * int(bars) * 8
+  if array_bytes < 32 * 1024 * 1024:
+    return contextlib.nullcontext()
+  raw_max = os.environ.get("ALPHA_MEM_POOL_MB", "2048")
+  raw_min = os.environ.get("ALPHA_MEM_POOL_MIN_MB", "1")
+  try:
+    max_mb = float(raw_max)
+    min_mb = float(raw_min)
+  except ValueError:
+    return contextlib.nullcontext()
+  if max_mb <= 0.0:
+    return contextlib.nullcontext()
+  return al.memory_pool(max_mb=max_mb, min_mb=max(0.0, min_mb))
+
+
 def evaluate_panel(
   factor: Factor,
   panel: Panel,
@@ -455,26 +474,27 @@ def evaluate_panel(
     )
 
   default_name = factor.name or factor.__class__.__name__
-  raw_out = factor.compute(panel)
-  full_outputs = normalize_factor_output(raw_out, panel.n_objs, panel.bars, default_name)
+  with _auto_memory_pool(panel.n_objs, panel.bars):
+    raw_out = factor.compute(panel)
+    full_outputs = normalize_factor_output(raw_out, panel.n_objs, panel.bars, default_name)
 
-  if comb_method != "none" and len(full_outputs) < 2:
-    only_name = next(iter(full_outputs.keys()), default_name)
-    raise ValueError(
-      f"Factor combination ('--combine {comb_method}') requires at least 2 factors, "
-      f"got 1 ('{only_name}'). Pass multiple -E expressions or a multi-factor .py/.txt/.json file."
-    )
+    if comb_method != "none" and len(full_outputs) < 2:
+      only_name = next(iter(full_outputs.keys()), default_name)
+      raise ValueError(
+        f"Factor combination ('--combine {comb_method}') requires at least 2 factors, "
+        f"got 1 ('{only_name}'). Pass multiple -E expressions or a multi-factor .py/.txt/.json file."
+      )
 
-  if causality_check:
-    causality_res = check_factor_causality(
-      factor,
-      panel,
-      full_outputs,
-      warmup_bars=w,
-      fail_fast=True,
-    )
-  else:
-    causality_res = {"status": "SKIPPED", "reason": "disabled by user", "probes": [], "violations": []}
+    if causality_check:
+      causality_res = check_factor_causality(
+        factor,
+        panel,
+        full_outputs,
+        warmup_bars=w,
+        fail_fast=True,
+      )
+    else:
+      causality_res = {"status": "SKIPPED", "reason": "disabled by user", "probes": [], "violations": []}
 
   # Slice off warmup window before computing forward returns & evaluation stats
   if w > 0:

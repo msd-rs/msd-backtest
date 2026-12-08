@@ -161,4 +161,8 @@ export const api = {
     if (table) qs.set("table", table);
     return `/api/runs/${runId}/export?${qs.toString()}`;
   },
+  shareImageUrl: (runId: string, download = false) =>
+    `/api/runs/${encodeURIComponent(runId)}/share/overview.png${download ? "?download=1" : ""}`,
+  sharePdfUrl: (runId: string, download = false) =>
+    `/api/runs/${encodeURIComponent(runId)}/share/strategy.pdf${download ? "?download=1" : ""}`,
 };

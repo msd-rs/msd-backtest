@@ -253,6 +253,13 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
     default=None,
     help="generate high-DPI strategy overview PNG chart (default: overview.png)",
   )
+  parser.add_argument(
+    "--share-pdf",
+    nargs="?",
+    const="strategy_share.pdf",
+    default=None,
+    help="generate a Hybrid PDF strategy share card with embedded source and run parameters (default: strategy_share.pdf)",
+  )
   parser.add_argument("-V", "--verbose", action="store_true", help="verbose output")
   args = parser.parse_args()
 
@@ -262,6 +269,12 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
 
   if not args.strategy:
     parser.error("the following arguments are required: strategy")
+
+  if args.share_pdf is not None:
+    if not str(args.share_pdf).lower().endswith(".pdf"):
+      raise ValueError(f"--share-pdf output path must end with '.pdf', got '{args.share_pdf}'.")
+    if not str(args.strategy).lower().endswith(".py"):
+      raise ValueError(f"--share-pdf requires a '.py' strategy file, got '{args.strategy}'.")
 
   if args.verbose:
     logging.getLogger().setLevel(logging.DEBUG)
@@ -442,6 +455,7 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
   req.notify_on_trade = bool(args.notify_on_trade)  # type: ignore[attr-defined]
   req.notify_detail = args.notify_detail  # type: ignore[attr-defined]
   req.overview = args.overview  # type: ignore[attr-defined]
+  req.share_pdf = args.share_pdf  # type: ignore[attr-defined]
 
   fee = Fee.load(args.fee, overrides=kv_kwargs)
 
@@ -692,6 +706,89 @@ def run_single_period(
   return _execute_on_dp(req, dp, fee, exec_mode)
 
 
+def _export_backtest_share_pdf(
+  *,
+  reports: list[Report],
+  output_pdf: str,
+  req: RunRequest,
+  account: Any,
+  dp: Any,
+  is_portfolio: bool,
+) -> str:
+  """Render backtest overview vector PDF and embed strategy source + run manifest."""
+  import hashlib
+  import tempfile
+  from pathlib import Path
+
+  from mbt.run.overview import aggregate_reports, extract_strategy_meta, render_strategy_overview
+  from mbt.share.manifest import RunParams, ShareManifest, get_mbt_version, validate_safe_filename
+  from mbt.share.pdf_io import embed_strategy_into_pdf
+
+  strategy_path = getattr(req, "strategy_path", None)
+  if not strategy_path or not str(strategy_path).lower().endswith(".py"):
+    raise ValueError(f"--share-pdf requires a '.py' strategy file, got '{strategy_path}'.")
+
+  src_path = Path(strategy_path)
+  if not src_path.is_file():
+    raise FileNotFoundError(f"Strategy file not found: '{src_path}'")
+
+  filename = validate_safe_filename(src_path.name)
+  source_bytes = src_path.read_bytes()
+  source_text = source_bytes.decode("utf-8")
+  sha256 = hashlib.sha256(source_bytes).hexdigest()
+
+  selector = getattr(req, "selector", None)
+  agg = aggregate_reports(reports)
+  meta = extract_strategy_meta(
+    report=agg,
+    strategy=req.strategy,
+    selector=selector,
+    account=account,
+    req=req,
+    is_portfolio=is_portfolio,
+    multi_count=len(reports),
+  )
+
+  classes: list[str] = []
+  for comp in (req.strategy, selector):
+    if comp is not None and not isinstance(comp, StaticSelector):
+      cname = comp.__class__.__name__
+      if cname not in classes:
+        classes.append(cname)
+
+  mode = "portfolio" if is_portfolio else "timing"
+  manifest = ShareManifest(
+    filename=filename,
+    sha256=sha256,
+    size_bytes=len(source_bytes),
+    line_count=len(source_text.splitlines()),
+    title=meta.title,
+    docstring=meta.brief,
+    author=meta.author,
+    mode=mode,
+    classes=classes,
+    created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    mbt_version=get_mbt_version(),
+    run_params=RunParams.from_run_request(req),
+  )
+
+  badge = f"MBT Strategy PDF · 内嵌可复现源码 · SHA256:{sha256[:8]}"
+  with tempfile.TemporaryDirectory(prefix="mbt_share_overview_") as tmp_dir:
+    tmp_pdf = Path(tmp_dir) / "overview.pdf"
+    render_strategy_overview(
+      reports,
+      str(tmp_pdf),
+      strategy=req.strategy,
+      selector=selector,
+      account=account,
+      dp=dp,
+      req=req,
+      is_portfolio=is_portfolio,
+      share_badge=badge,
+    )
+    return embed_strategy_into_pdf(tmp_pdf, output_pdf, source_bytes, manifest)
+
+
 def main():
   req, msd_host, output, fee = parse_args()
   starts = getattr(req, "starts", None)
@@ -793,6 +890,7 @@ def main():
   logger.info("report built")
 
   overview_path = getattr(req, "overview", None)
+  share_pdf_path = getattr(req, "share_pdf", None)
   is_port = isinstance(acc, PortfolioAccount)
   summary_text = build_markdown_summary(reports, account=acc, holdout=holdout)
   if len(output) > 0:
@@ -811,7 +909,7 @@ def main():
   else:
     if show_summary:
       print(summary_text, end="")
-    elif not overview_path:
+    elif not overview_path and not share_pdf_path:
       echo_reports(reports)
 
   if overview_path and overview_path != output:
@@ -827,6 +925,17 @@ def main():
       is_portfolio=is_port,
     )
     logger.info(f"overview chart saved to: {overview_path}")
+
+  if share_pdf_path:
+    _export_backtest_share_pdf(
+      reports=reports,
+      output_pdf=share_pdf_path,
+      req=req,
+      account=acc,
+      dp=dp,
+      is_portfolio=is_port,
+    )
+    logger.info(f"share PDF saved to: {share_pdf_path}")
 
   if notify_targets is not None:
     if not isinstance(acc, PortfolioAccount):

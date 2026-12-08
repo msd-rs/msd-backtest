@@ -96,6 +96,7 @@ def _configure_fonts() -> str:
       break
   plt.rcParams["font.sans-serif"] = [chosen, "DejaVu Sans"]
   plt.rcParams["axes.unicode_minus"] = False
+  plt.rcParams["pdf.fonttype"] = 42
   return chosen
 
 
@@ -623,8 +624,9 @@ def render_strategy_overview(
   brief: str | None = None,
   universe: str | None = None,
   dpi: int = 200,
+  share_badge: str | None = None,
 ) -> str:
-  """Render a modern, high-DPI strategy overview PNG chart and save to output_path."""
+  """Render a modern, high-DPI strategy overview chart (PNG or PDF) and save to output_path."""
   if not reports:
     raise ValueError("Cannot render strategy overview: reports list is empty.")
 
@@ -867,6 +869,23 @@ def render_strategy_overview(
   ax_pos.set_ylabel("持仓数", fontsize=9.0, color=PALETTE["text_secondary"])
   ax_pos.xaxis.set_major_locator(mdates.AutoDateLocator(tz=datetime.timezone.utc, minticks=4, maxticks=6))
   ax_pos.xaxis.set_major_formatter(mticker.FuncFormatter(_fmt_xaxis_date))
+
+  if share_badge:
+    fig.text(
+      0.035,
+      0.012,
+      f" {share_badge} ",
+      fontsize=8.0,
+      fontweight="bold",
+      color=PALETTE["strategy"],
+      ha="left",
+      va="bottom",
+      bbox=dict(
+        boxstyle="round,pad=0.26",
+        facecolor=PALETTE["accent_blue_bg"],
+        edgecolor="none",
+      ),
+    )
 
   fig.text(
     0.965,

@@ -1434,3 +1434,249 @@ def test_cli_register_with_params_and_shortcuts(tmp_path, capsys):
     server.should_exit = True
     t.join(timeout=5.0)
 
+
+def test_share_overview_image_and_pdf_endpoints(tmp_path):
+  from pypdf import PdfReader
+  from mbt.share import inspect_strategy_pdf
+
+  strat_file = _write_sample_strategy(tmp_path / "share_demo.py")
+  fac_file = tmp_path / "share_factor.py"
+  fac_file.write_text(
+    """
+import numpy as np
+import mbt
+
+M_AUTHOR = "FactorTester"
+
+class DemoShareFactor(mbt.Factor):
+  direction = 1
+
+  def compute(self, panel):
+    close = np.asarray(panel.column("close"), dtype=np.float64)
+    out = np.full_like(close, np.nan)
+    out[:, 5:] = close[:, 5:] - close[:, :-5]
+    return out
+""",
+    encoding="utf-8",
+  )
+  expr_txt = tmp_path / "expr_batch.txt"
+  expr_txt.write_text("f1 = ts_delta(close, 5)\n", encoding="utf-8")
+
+  app = create_app(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data")
+  store = app.state.store
+
+  with TestClient(app) as client:
+    s_rec = client.post("/api/strategies", json={"path": str(strat_file), "name": "分享测试策略"}).json()
+    sc_port = client.post(
+      f"/api/strategies/{s_rec['id']}/shortcuts",
+      json={"name": "组合分享", "mode": RUN_MODE_PORTFOLIO, "params": {"objs": "SH600000 SZ000001"}},
+    ).json()
+    sc_timing = client.post(
+      f"/api/strategies/{s_rec['id']}/shortcuts",
+      json={"name": "择时分享", "mode": RUN_MODE_TIMING, "params": {"objs": "SH600000"}},
+    ).json()
+    sc_select = client.post(
+      f"/api/strategies/{s_rec['id']}/shortcuts",
+      json={"name": "选股分享", "mode": RUN_MODE_SELECT, "params": {"objs": "SH600000 SZ000001"}},
+    ).json()
+    f_rec = client.post("/api/strategies", json={"path": str(fac_file), "name": "因子分享测试"}).json()
+    t_rec = client.post("/api/strategies", json={"path": str(expr_txt), "name": "表达式文件"}).json()
+
+    objs_bt = ["SH000300", "SH600000", "SZ000001"]
+    dp_bt = _make_mock_dp(objs_bt, bars=35)
+    objs_fac = ["SH000300"] + [f"SH6000{i:02d}" for i in range(1, 12)]
+    dp_fac = _make_mock_dp(objs_fac, bars=35)
+
+    def _seed_completed_run(
+      run_id: str,
+      strategy_rec: dict,
+      spec: dict,
+      shortcut_rec: dict | None = None,
+      mock_dp=None,
+      mock_objs=None,
+    ) -> Path:
+      run_dir = app.state.run_manager.runs_dir / run_id
+      run_dir.mkdir(parents=True, exist_ok=True)
+      (run_dir / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+      if mock_dp is not None:
+        with patch("mbt.run.msd.load_data", return_value=(mock_dp, mock_objs)):
+          manifest = execute_and_store(spec, run_dir)
+      else:
+        manifest = execute_and_store(spec, run_dir)
+
+      target_type = "shortcut" if shortcut_rec else "strategy"
+      target_id = shortcut_rec["id"] if shortcut_rec else strategy_rec["id"]
+      store.create_run(
+        run_id=run_id,
+        target_type=target_type,
+        target_id=target_id,
+        strategy_id=strategy_rec["id"],
+        shortcut_id=shortcut_rec["id"] if shortcut_rec else None,
+        mode=spec["mode"],
+        resolved_params=spec,
+        result_dir=str(run_dir),
+      )
+      store.finish_run(
+        run_id,
+        status="completed",
+        summary=manifest.get("summary"),
+        elapsed=0.1,
+      )
+      return run_dir
+
+    # 1. Portfolio mode
+    port_dir = _seed_completed_run(
+      "run_share_port",
+      s_rec,
+      {
+        "strategy_path": str(strat_file),
+        "mode": RUN_MODE_PORTFOLIO,
+        "objs": "SH600000 SZ000001",
+        "begin": "2023-01-01",
+        "end": "2023-02-20",
+        "benchmark": "SH000300",
+        "cash": "500000",
+        "strategy_args": {"hold_bars": "4"},
+      },
+      shortcut_rec=sc_port,
+      mock_dp=dp_bt,
+      mock_objs=objs_bt,
+    )
+    # 2. Timing mode
+    _seed_completed_run(
+      "run_share_timing",
+      s_rec,
+      {
+        "strategy_path": str(strat_file),
+        "mode": RUN_MODE_TIMING,
+        "objs": "SH600000",
+        "begin": "2023-01-01",
+        "end": "2023-02-20",
+        "benchmark": "SH000300",
+        "strategy_args": {"hold_bars": "3"},
+      },
+      shortcut_rec=sc_timing,
+      mock_dp=dp_bt,
+      mock_objs=["SH000300", "SH600000"],
+    )
+    # 3. Select mode
+    _seed_completed_run(
+      "run_share_select",
+      s_rec,
+      {
+        "strategy_path": str(strat_file),
+        "mode": RUN_MODE_SELECT,
+        "objs": "SH600000 SZ000001",
+        "select_date": "2023-02-01",
+      },
+      shortcut_rec=sc_select,
+    )
+    # 4. Factor mode
+    _seed_completed_run(
+      "run_share_factor",
+      f_rec,
+      {
+        "strategy_path": str(fac_file),
+        "mode": RUN_MODE_FACTOR,
+        "objs": " ".join(objs_fac[1:]),
+        "begin": "2023-01-01",
+        "end": "2023-03-01",
+        "benchmark": "SH000300",
+        "factor_periods": "1,5",
+        "factor_primary_period": "5",
+        "factor_quantiles": "3",
+        "factor_min_obs": "5",
+      },
+      mock_dp=dp_fac,
+      mock_objs=objs_fac,
+    )
+
+    for rid, src in [
+      ("run_share_port", strat_file),
+      ("run_share_timing", strat_file),
+      ("run_share_select", strat_file),
+      ("run_share_factor", fac_file),
+    ]:
+      img_resp = client.get(f"/api/runs/{rid}/share/overview.png")
+      assert img_resp.status_code == 200
+      assert img_resp.headers["content-type"] == "image/png"
+      assert img_resp.headers["content-disposition"].startswith("inline;")
+      assert img_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+      pdf_resp = client.get(f"/api/runs/{rid}/share/strategy.pdf")
+      assert pdf_resp.status_code == 200
+      assert pdf_resp.headers["content-type"] == "application/pdf"
+      assert pdf_resp.headers["content-disposition"].startswith("inline;")
+
+      tmp_pdf = tmp_path / f"{rid}.pdf"
+      tmp_pdf.write_bytes(pdf_resp.content)
+      assert len(PdfReader(str(tmp_pdf)).pages) == 1
+      unpacked = inspect_strategy_pdf(tmp_pdf)
+      assert unpacked.source_bytes == src.read_bytes()
+
+      img_dl = client.get(f"/api/runs/{rid}/share/overview.png?download=1")
+      assert img_dl.status_code == 200
+      assert img_dl.headers["content-disposition"].startswith("attachment;")
+
+      pdf_dl = client.get(f"/api/runs/{rid}/share/strategy.pdf?download=1")
+      assert pdf_dl.status_code == 200
+      assert pdf_dl.headers["content-disposition"].startswith("attachment;")
+
+    # Portfolio PDF captures exact CLI reproduction parameters
+    port_pdf = port_dir / "share.pdf"
+    assert port_pdf.is_file()
+    assert (port_dir / "overview.png").is_file()
+    port_info = inspect_strategy_pdf(port_pdf)
+    assert "-a hold_bars=4" in port_info.reproduce_cmd
+    assert "-p -c 500000" in port_info.reproduce_cmd
+
+    # Strategy source mtime change invalidates cached share.pdf
+    updated_text = strat_file.read_text(encoding="utf-8") + "\n# updated share comment\n"
+    future_ns = time.time_ns() + 5_000_000_000
+    strat_file.write_text(updated_text, encoding="utf-8")
+    os.utime(strat_file, ns=(future_ns, future_ns))
+    refreshed_pdf = client.get("/api/runs/run_share_timing/share/strategy.pdf")
+    assert refreshed_pdf.status_code == 200
+    tmp_refreshed = tmp_path / "refreshed.pdf"
+    tmp_refreshed.write_bytes(refreshed_pdf.content)
+    assert inspect_strategy_pdf(tmp_refreshed).source_bytes == updated_text.encode("utf-8")
+
+    # Non-.py factor expression file: PNG works, PDF rejects with 422
+    _seed_completed_run(
+      "run_share_expr",
+      t_rec,
+      {
+        "strategy_path": str(expr_txt),
+        "mode": RUN_MODE_FACTOR,
+        "objs": " ".join(objs_fac[1:]),
+        "begin": "2023-01-01",
+        "end": "2023-03-01",
+        "benchmark": "SH000300",
+        "factor_periods": "1,5",
+        "factor_primary_period": "5",
+        "factor_quantiles": "3",
+        "factor_min_obs": "5",
+      },
+      mock_dp=dp_fac,
+      mock_objs=objs_fac,
+    )
+    assert client.get("/api/runs/run_share_expr/share/overview.png").status_code == 200
+    assert client.get("/api/runs/run_share_expr/share/strategy.pdf").status_code == 422
+
+    # Non-completed run returns 409; missing run returns 404
+    store.create_run(
+      run_id="run_still_running",
+      target_type="strategy",
+      target_id=s_rec["id"],
+      strategy_id=s_rec["id"],
+      shortcut_id=None,
+      mode=RUN_MODE_SELECT,
+      resolved_params={},
+      result_dir=str(tmp_path / "run_still_running"),
+    )
+    assert client.get("/api/runs/run_still_running/share/overview.png").status_code == 409
+    assert client.get("/api/runs/run_still_running/share/strategy.pdf").status_code == 409
+    assert client.get("/api/runs/missing_id/share/overview.png").status_code == 404
+    assert client.get("/api/runs/missing_id/share/strategy.pdf").status_code == 404
+
+

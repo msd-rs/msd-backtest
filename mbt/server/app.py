@@ -33,6 +33,12 @@ from mbt.server.config import (
 )
 from mbt.server.db import StateStore
 from mbt.server.runner import RunConflictError, RunManager
+from mbt.server.share_render import (
+  RunNotReadyError,
+  build_content_disposition,
+  ensure_run_overview_image,
+  ensure_run_share_pdf,
+)
 from mbt.server.schemas import (
   RunCreateRequest,
   RunSummaryResponse,
@@ -532,6 +538,62 @@ def create_app(
       content=payload,
       media_type=media_type,
       headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+  @app.get("/api/runs/{run_id}/share/overview.png", tags=["runs"])
+  def get_run_share_overview_image(
+    run_id: str,
+    download: bool = Query(default=False),
+  ) -> Response:
+    """Render (cached) and return the high-DPI overview PNG chart for a completed run."""
+    rec = store.get_run(run_id)
+    if rec is None:
+      raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    strat = store.get_strategy(rec["strategy_id"]) if rec.get("strategy_id") else None
+    try:
+      png_path, fname = ensure_run_overview_image(rec, strat)
+    except RunNotReadyError as exc:
+      raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (KeyError, FileNotFoundError) as exc:
+      raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+      raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return Response(
+      content=png_path.read_bytes(),
+      media_type="image/png",
+      headers={
+        "Content-Disposition": build_content_disposition(fname, attachment=download),
+        "Cache-Control": "no-cache",
+      },
+    )
+
+  @app.get("/api/runs/{run_id}/share/strategy.pdf", tags=["runs"])
+  def get_run_share_pdf(
+    run_id: str,
+    download: bool = Query(default=False),
+  ) -> Response:
+    """Render (cached) and return the Hybrid Strategy PDF with embedded source for a completed run."""
+    rec = store.get_run(run_id)
+    if rec is None:
+      raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    strat = store.get_strategy(rec["strategy_id"]) if rec.get("strategy_id") else None
+    try:
+      pdf_path, fname = ensure_run_share_pdf(rec, strat)
+    except RunNotReadyError as exc:
+      raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (KeyError, FileNotFoundError) as exc:
+      raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+      raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return Response(
+      content=pdf_path.read_bytes(),
+      media_type="application/pdf",
+      headers={
+        "Content-Disposition": build_content_disposition(fname, attachment=download),
+        "Cache-Control": "no-cache",
+      },
     )
 
   # ------------------------------------------------------------------

@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ShareRunButton } from "@/components/ShareRunButton";
 import { SelectNative } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -18,6 +19,7 @@ import {
   type DraftParams,
   type ParamSpec,
   type RunMode,
+  type RunSummaryRecord,
   type ShortcutRecord,
   type StrategyRecord,
   type SystemDefaults,
@@ -30,12 +32,14 @@ interface ParamPanelProps {
   draft: DraftParams;
   isDirty: boolean;
   isRunning: boolean;
+  currentRun: RunSummaryRecord | null;
   onChangeDraft: (updater: (prev: DraftParams) => DraftParams) => void;
   onResetDraft: () => void;
   onRunDraft: () => void;
   onStopRun: () => void;
   onSaveShortcut: () => Promise<void>;
   onSaveAsShortcut: (name: string) => Promise<void>;
+  onShareError?: (msg: string) => void;
 }
 
 const OBJS_PRESETS = ["A_STOCKS_EXCLUDE_ST", "A_STOCKS", "FOUNDS", "SH600000 SZ000001"];
@@ -47,12 +51,14 @@ export function ParamPanel({
   draft,
   isDirty,
   isRunning,
+  currentRun,
   onChangeDraft,
   onResetDraft,
   onRunDraft,
   onStopRun,
   onSaveShortcut,
   onSaveAsShortcut,
+  onShareError,
 }: ParamPanelProps) {
   const panelId = useId();
   const headerRef = useRef<HTMLElement | null>(null);
@@ -240,6 +246,8 @@ export function ParamPanel({
               运行
             </Button>
           )}
+
+          <ShareRunButton run={currentRun} onError={onShareError} />
 
           <Button
             variant="outline"

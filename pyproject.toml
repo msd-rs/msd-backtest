@@ -15,6 +15,7 @@ mbt-select = "mbt.select.cli:main"
 mbt-factor = "mbt.factor.cli:main"
 mbt-gui = "mbt.gui.__main__:main"
 mbt-doctor = "mbt.doctor:run_doctor"
+mbt-share = "mbt.share.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9.0.2", "pytest-benchmark>=5.2.3", "xlrd>=2.0.2"]
@@ -30,6 +31,7 @@ cli = [
     "python-dotenv>=1.2.2",
     "tabulate>=0.10.0",
     "matplotlib>=3.11.2",
+    "pypdf>=5.0.0",
 ]
 notify = ["apprise>=2.2.0"]
 

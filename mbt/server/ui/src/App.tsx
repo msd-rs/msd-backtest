@@ -621,6 +621,7 @@ export function App() {
               draft={draft}
               isDirty={isDirty}
               isRunning={currentRun?.status === "running"}
+              currentRun={currentRun}
               onChangeDraft={(fn) => setDraft((prev) => (prev ? fn(prev) : prev))}
               onResetDraft={() => {
                 if (selectedStrategy) {
@@ -632,6 +633,7 @@ export function App() {
               onStopRun={handleStopRun}
               onSaveShortcut={handleSaveShortcut}
               onSaveAsShortcut={handleSaveAsShortcut}
+              onShareError={setToastError}
             />
           ) : (
             <div className="border-b bg-card px-4 py-3 text-xs text-muted-foreground">

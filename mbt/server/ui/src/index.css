@@ -126,3 +126,52 @@ html.dark {
     max-block-size: min(68dvh, calc(100dvh - 108px));
   }
 }
+
+/* Anchored share dropdown menu */
+.mbt-share-anchor {
+  anchor-name: --mbt-share-trigger;
+}
+
+.mbt-share-popover {
+  overscroll-behavior: contain;
+}
+
+@supports (position-area: block-end) {
+  .mbt-share-popover {
+    position-anchor: --mbt-share-trigger;
+    inset: auto;
+    margin: 0;
+    margin-block-start: 4px;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .mbt-share-popover {
+    position: fixed;
+    inset: var(--share-popover-top, 96px) auto auto var(--share-popover-left, 260px);
+    margin: 0;
+  }
+}
+
+@supports not selector(:popover-open) {
+  .mbt-share-popover[popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mbt-share-popover {
+    opacity: 0;
+    transition: opacity 0.14s ease, display 0.14s ease, overlay 0.14s ease;
+    transition-behavior: allow-discrete;
+  }
+
+  .mbt-share-popover:is(:popover-open, .\:popover-open, [data-open="true"]) {
+    opacity: 1;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}

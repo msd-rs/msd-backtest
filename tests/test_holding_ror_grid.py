@@ -13,17 +13,17 @@ def test_holding_ror_grid_entry_addon_takeprofit_and_reentry():
   strat.ma_period = 3
   strat.warmup_bars = 0
 
-  # Under default next_vwap (signal at bar t fills at bar t+1 raw_vwap):
+  # Under default next_vwap (signal at bar t fills at bar t+1 raw_vwap) and post-fill execute():
   # 0-2: 10.0, 10.0, 10.0 -> MA3=10.0 (not below MA)
   # 3: close=9.0 (< MA3=9.67) -> initial buy signal -> fills at bar 4 raw_vwap=9.0 (500 shares, cash=95,500)
-  # 4: close=9.8 (> MA3=9.60) so no duplicate entry while fill settles at bar 4
+  # 4: execute(4) sees bar 4 fill immediately -> no duplicate entry
   # 5: close=8.1 -> ror = -10% -> add-on #1 signal -> fills at bar 6 raw_vwap=8.1 (500 shares, avg cost=8.55)
   # 6: close=6.84 -> ror = -24% <= -20% -> add-on #2 signal -> fills at bar 7 raw_vwap=6.84 (600 shares, avg cost=7.90875)
-  # 7: close=9.50 (before step_bar(7) fill, avg cost=8.55 -> ror=+11.1% < +20%); step_bar(7) fills add-on #2 @ 6.84
-  # 8: close=9.50 -> ror = +20.12% >= +20% -> sell 100% signal -> fills at bar 9 raw_vwap=9.50
+  # 7: step_bar(7) fills add-on #2 @ 6.84; execute(7) sees close=9.50 -> ror=+20.12% >= +20% -> sell 100% signal -> fills at bar 8
+  # 8: step_bar(8) fills sell @ 9.50 -> flat above MA3
   # 10: close=11.0 (> MA3) -> stays flat
-  # 11: close=8.0 (< MA3) -> re-entry signal -> fills at bar 12 raw_vwap=8.0
-  prices = np.array([10.0, 10.0, 10.0, 9.0, 9.8, 8.1, 6.84, 9.50, 9.50, 9.50, 11.0, 8.0, 10.0], dtype=np.float64)
+  # 11: close=8.0 (< MA3) -> re-entry signal -> fills at bar 12 raw_vwap=8.0 (close=8.2, stays open)
+  prices = np.array([10.0, 10.0, 10.0, 9.0, 9.8, 8.1, 6.84, 9.50, 9.50, 9.50, 11.0, 8.0, 8.2], dtype=np.float64)
   raw_vwap = np.array([10.0, 10.0, 10.0, 9.0, 9.0, 8.1, 8.1, 6.84, 9.50, 9.50, 11.0, 8.0, 8.0], dtype=np.float64)
   n = len(prices)
   zeros = np.zeros(n, dtype=np.float64)
@@ -53,7 +53,7 @@ def test_holding_ror_grid_entry_addon_takeprofit_and_reentry():
   assert actions[4] == ACTION_BUY
   assert actions[6] == ACTION_BUY
   assert actions[7] == ACTION_BUY
-  assert actions[9] == ACTION_SELL
+  assert actions[8] == ACTION_SELL
   assert actions[10] == 0  # stays out above MA
   assert actions[12] == ACTION_BUY  # re-enters below MA
 

@@ -160,6 +160,9 @@ def execute_spec(spec: dict[str, Any]) -> dict[str, Any]:
   cash_str = (spec.get("cash") or "").strip()
   cash = float(cash_str) if cash_str else None
   exec_mode_override = (spec.get("exec_mode") or "").strip() or None
+  slippage_raw = spec.get("slippage")
+  slippage_str = "" if slippage_raw is None else str(slippage_raw).strip()
+  slippage_override = float(slippage_str) if slippage_str else None
   warmup_str = (spec.get("warmup_bars") or "").strip()
   warmup_override = int(warmup_str) if warmup_str else None
 
@@ -235,6 +238,8 @@ def execute_spec(spec: dict[str, Any]) -> dict[str, Any]:
   req.selector = selector
   req.raw_objs = raw_objs
   req.kv_kwargs = kv_kwargs
+  if slippage_override is not None:
+    req.slippage = slippage_override
   req.strategy_path = strategy_path
 
   merged_fin: list[str] = []

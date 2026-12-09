@@ -1,13 +1,35 @@
 [
   {
-    "ts": 4102416000,
-    "commission_buy": 0.0010,
+    "ts": 0,
+    "commission_buy": 0.0003,
     "min_commission_buy": 5.0,
     "tax_buy": 0.0,
-    "transaction_fee_buy": 0.0001,
-    "commission_sell": 0.0010,
+    "transaction_fee_buy": 0.00002,
+    "commission_sell": 0.0003,
+    "min_commission_sell": 5.0,
+    "tax_sell": 0.0010,
+    "transaction_fee_sell": 0.00002
+  },
+  {
+    "ts": 1651190400,
+    "commission_buy": 0.0003,
+    "min_commission_buy": 5.0,
+    "tax_buy": 0.0,
+    "transaction_fee_buy": 0.00001,
+    "commission_sell": 0.0003,
+    "min_commission_sell": 5.0,
+    "tax_sell": 0.0010,
+    "transaction_fee_sell": 0.00001
+  },
+  {
+    "ts": 1693180800,
+    "commission_buy": 0.0003,
+    "min_commission_buy": 5.0,
+    "tax_buy": 0.0,
+    "transaction_fee_buy": 0.00001,
+    "commission_sell": 0.0003,
     "min_commission_sell": 5.0,
     "tax_sell": 0.0005,
-    "transaction_fee_sell": 0.0
+    "transaction_fee_sell": 0.00001
   }
 ]

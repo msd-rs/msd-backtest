@@ -12,6 +12,13 @@ EXEC_MODE_NEXT_VWAP = "next_vwap"
 EXEC_MODE_NEXT_OPEN = "next_open"
 VALID_EXEC_MODES = (EXEC_MODE_NEXT_VWAP, EXEC_MODE_NEXT_OPEN)
 DEFAULT_EXEC_MODE = EXEC_MODE_NEXT_VWAP
+_LIMIT_EPS = 1e-4
+_T_WORD_VWAP_TOL = 0.005
+
+
+def _round_half_up_cents(x: np.ndarray) -> np.ndarray:
+  """Round positive prices to 2 decimals using A-share half-up rounding."""
+  return np.floor(x * 100.0 + 0.5 + 1e-9) / 100.0
 
 
 def validate_exec_mode(exec_mode: str) -> str:
@@ -54,26 +61,32 @@ def resolve_deal_prices(data: dict[str, np.ndarray], exec_mode: str) -> np.ndarr
   validate_exec_mode(exec_mode)
   if exec_mode == EXEC_MODE_NEXT_VWAP:
     if "raw_vwap" in data:
-      return np.ascontiguousarray(data["raw_vwap"], dtype=np.float64)
-    if "amount" in data and "volume" in data:
+      deal = np.asarray(data["raw_vwap"], dtype=np.float64)
+    elif "amount" in data and "volume" in data:
       vol = np.asarray(data["volume"], dtype=np.float64)
       amt = np.asarray(data["amount"], dtype=np.float64)
       with np.errstate(divide="ignore", invalid="ignore"):
-        raw_vwap = np.where(vol > 0.0, amt / vol, np.nan)
-      return np.ascontiguousarray(raw_vwap, dtype=np.float64)
+        deal = np.where(vol > 0.0, amt / vol, np.nan)
+    else:
+      raise ValueError(
+        "exec_mode='next_vwap' requires 'raw_vwap' (or both 'amount' and 'volume') in data; "
+        "refusing silent fallback to close price."
+      )
+  elif "raw_open" in data:
+    deal = np.asarray(data["raw_open"], dtype=np.float64)
+  elif "open" in data:
+    deal = np.asarray(data["open"], dtype=np.float64)
+  else:
     raise ValueError(
-      "exec_mode='next_vwap' requires 'raw_vwap' (or both 'amount' and 'volume') in data; "
+      "exec_mode='next_open' requires 'raw_open' (or 'open') in data; "
       "refusing silent fallback to close price."
     )
 
-  if "raw_open" in data:
-    return np.ascontiguousarray(data["raw_open"], dtype=np.float64)
-  if "open" in data:
-    return np.ascontiguousarray(data["open"], dtype=np.float64)
-  raise ValueError(
-    "exec_mode='next_open' requires 'raw_open' (or 'open') in data; "
-    "refusing silent fallback to close price."
-  )
+  if "volume" in data:
+    vol = np.asarray(data["volume"], dtype=np.float64)
+    if vol.shape == deal.shape:
+      deal = np.where(np.isfinite(vol) & (vol > 0.0), deal, np.nan)
+  return np.ascontiguousarray(deal, dtype=np.float64)
 
 
 def resolve_limited_array(
@@ -110,6 +123,8 @@ def compute_limit_masks(
   data: dict[str, np.ndarray],
   groups: int,
   limit_ratio: np.ndarray,
+  *,
+  strict_vwap_limit: bool = False,
 ) -> None:
   """Compute unadjusted daily limit-up/down masks (``limited``, ``limited_open``, ``limited_vwap``).
 
@@ -119,8 +134,10 @@ def compute_limit_masks(
   Populates in-place:
     - ``limited``: close-sealed limit (``raw_close == raw_high >= limit_up`` / ``raw_close == raw_low <= limit_down``).
     - ``limited_open``: open auction limit (``raw_open >= limit_up`` / ``raw_open <= limit_down``), used by ``next_open``.
-    - ``limited_vwap``: all-day one-word or VWAP-pinned limit (``raw_low >= limit_up`` or ``raw_vwap >= limit_up`` /
-      ``raw_high <= limit_down`` or ``raw_vwap <= limit_down``), used by ``next_vwap``.
+    - ``limited_vwap``: all-day one-word, VWAP-pinned, or T-word near-pinned limit
+      (``raw_low >= limit_up``, ``raw_vwap >= limit_up``, or close-sealed with
+      ``raw_vwap >= limit_up - 0.005``), used by ``next_vwap``. If ``strict_vwap_limit=True``,
+      any close-sealed limit bar is also marked in ``limited_vwap``.
   """
   raw_close = np.asarray(data.get("raw_close", data["close"]), dtype=np.float64)
   raw_open = np.asarray(data.get("raw_open", data.get("open", raw_close)), dtype=np.float64)
@@ -139,29 +156,61 @@ def compute_limit_masks(
   with al.Context(groups=groups, flags=al.FLAG_SKIP_NAN):
     prev_raw_close = al.REF(raw_close, 1)
 
-  denom = 1.0 + trans + rs
+  div_clean = np.nan_to_num(div, nan=0.0)
+  trans_clean = np.nan_to_num(trans, nan=0.0)
+  rs_clean = np.nan_to_num(rs, nan=0.0)
+  rp_clean = np.nan_to_num(rp, nan=0.0)
+  denom = 1.0 + trans_clean + rs_clean
   denom = np.where(denom > 0.0, denom, 1.0)
-  ex_ref_price = (prev_raw_close - div + rs * rp) / denom
-  limit_up_price = np.round(ex_ref_price * (1.0 + ratio_arr), 2)
-  limit_down_price = np.round(ex_ref_price * (1.0 - ratio_arr), 2)
-  valid_ref = np.isfinite(prev_raw_close) & (prev_raw_close > 0.0)
+  ex_ref_price = (prev_raw_close - div_clean + rs_clean * rp_clean) / denom
+  has_corp = (div_clean != 0.0) | (trans_clean != 0.0) | (rs_clean != 0.0)
+  ex_ref_price = np.where(has_corp & np.isfinite(ex_ref_price) & (ex_ref_price > 0.0), _round_half_up_cents(ex_ref_price), ex_ref_price)
 
-  is_close_up = valid_ref & (raw_close == raw_high) & (raw_close >= limit_up_price)
-  is_close_down = valid_ref & (raw_close == raw_low) & (raw_close <= limit_down_price)
+  limit_up_price = _round_half_up_cents(ex_ref_price * (1.0 + ratio_arr))
+  limit_down_price = _round_half_up_cents(ex_ref_price * (1.0 - ratio_arr))
+  valid_ref = (
+    np.isfinite(prev_raw_close)
+    & (prev_raw_close > 0.0)
+    & np.isfinite(ex_ref_price)
+    & (ex_ref_price > 0.0)
+    & np.isfinite(ratio_arr)
+    & (ratio_arr > 0.0)
+  )
+
+  is_close_up = (
+    valid_ref
+    & np.isfinite(raw_close)
+    & np.isfinite(raw_high)
+    & (np.abs(raw_close - raw_high) <= _LIMIT_EPS)
+    & (raw_close >= limit_up_price - _LIMIT_EPS)
+  )
+  is_close_down = (
+    valid_ref
+    & np.isfinite(raw_close)
+    & np.isfinite(raw_low)
+    & (np.abs(raw_close - raw_low) <= _LIMIT_EPS)
+    & (raw_close <= limit_down_price + _LIMIT_EPS)
+  )
   data["limited"] = np.where(is_close_up, 1, np.where(is_close_down, -1, 0))
 
-  is_open_up = valid_ref & np.isfinite(raw_open) & (raw_open >= limit_up_price)
-  is_open_down = valid_ref & np.isfinite(raw_open) & (raw_open <= limit_down_price)
+  is_open_up = valid_ref & np.isfinite(raw_open) & (raw_open >= limit_up_price - _LIMIT_EPS)
+  is_open_down = valid_ref & np.isfinite(raw_open) & (raw_open <= limit_down_price + _LIMIT_EPS)
   data["limited_open"] = np.where(is_open_up, 1, np.where(is_open_down, -1, 0))
 
-  is_one_word_up = valid_ref & np.isfinite(raw_low) & (raw_low >= limit_up_price)
-  is_one_word_down = valid_ref & np.isfinite(raw_high) & (raw_high <= limit_down_price)
+  is_one_word_up = valid_ref & np.isfinite(raw_low) & (raw_low >= limit_up_price - _LIMIT_EPS)
+  is_one_word_down = valid_ref & np.isfinite(raw_high) & (raw_high <= limit_down_price + _LIMIT_EPS)
   if raw_vwap is not None:
-    is_vwap_up = valid_ref & np.isfinite(raw_vwap) & (raw_vwap >= limit_up_price)
-    is_vwap_down = valid_ref & np.isfinite(raw_vwap) & (raw_vwap <= limit_down_price)
-    is_vwap_lim_up = is_one_word_up | is_vwap_up
-    is_vwap_lim_down = is_one_word_down | is_vwap_down
+    vwap_ok = valid_ref & np.isfinite(raw_vwap)
+    is_vwap_up = vwap_ok & (raw_vwap >= limit_up_price - _LIMIT_EPS)
+    is_vwap_down = vwap_ok & (raw_vwap <= limit_down_price + _LIMIT_EPS)
+    is_t_word_up = is_close_up & vwap_ok & (raw_vwap >= limit_up_price - _T_WORD_VWAP_TOL)
+    is_t_word_down = is_close_down & vwap_ok & (raw_vwap <= limit_down_price + _T_WORD_VWAP_TOL)
+    is_vwap_lim_up = is_one_word_up | is_vwap_up | is_t_word_up
+    is_vwap_lim_down = is_one_word_down | is_vwap_down | is_t_word_down
   else:
     is_vwap_lim_up = is_one_word_up
     is_vwap_lim_down = is_one_word_down
+  if strict_vwap_limit:
+    is_vwap_lim_up = is_vwap_lim_up | is_close_up
+    is_vwap_lim_down = is_vwap_lim_down | is_close_down
   data["limited_vwap"] = np.where(is_vwap_lim_up, 1, np.where(is_vwap_lim_down, -1, 0))

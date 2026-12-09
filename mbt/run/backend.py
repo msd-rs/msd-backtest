@@ -16,6 +16,7 @@ SYSTEM_ARGS = {
   "tax",
   "transaction_fee",
   "slippage",
+  "tolerance",
   "unit",
   "tradable_start",
   "cash",
@@ -142,6 +143,9 @@ class RunRequest:
     self.selector: Any = None
     self.warmup_bars: int = 0
     self.exec_mode: str = DEFAULT_EXEC_MODE
+    self.slippage: float | None = None
+    self.unit: int | None = None
+    self.tolerance: float | None = None
     self.fin_lookback_days: int | None = None
     self.starts: list[str] | None = None
     self.holdout: str | None = None

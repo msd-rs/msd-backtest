@@ -3,27 +3,67 @@ import orjson
 import pytest
 from mbt.shared import stocks as stocks_mod
 from mbt.shared.stocks import (
+  KIND_FUND,
+  KIND_INDEX,
+  KIND_STOCK,
+  adjust_limit_ratio_for_history,
+  build_limit_ratio,
   get_limit_ratio,
   ALL_STOCKS,
   get_industry_by_stocks,
   get_stock_by_industries,
 )
 
+
+def _sample_main_board_st_obj() -> str:
+  import polars as pl
+  df = ALL_STOCKS.filter(
+    (pl.col("kind") == KIND_STOCK)
+    & (pl.col("status") > 0)
+    & (~pl.col("obj").str.starts_with("SZ30"))
+    & (~pl.col("obj").str.starts_with("SH68"))
+    & (~pl.col("obj").str.starts_with("BJ"))
+  )
+  assert len(df) > 0
+  return str(df.get_column("obj")[0])
+
+
 def test_get_limit_ratio_order():
-  objs = ["SH600000", "SZ300750", "SZ300477"]
+  main_st = _sample_main_board_st_obj()
+  objs = ["SH600000", "SZ300750", "SZ300477", main_st]
   ratios = get_limit_ratio(objs)
-  
-  assert len(ratios) == 3
+
+  assert len(ratios) == 4
   # SH600000 is standard stock -> 0.1
   # SZ300750 is ChiNext stock -> 0.2
-  # SZ300477 is ST stock -> 0.05
-  np.testing.assert_array_equal(ratios, np.array([0.1, 0.2, 0.05]))
+  # SZ300477 is ChiNext ST stock -> 0.2 (ChiNext stays 20% even when ST)
+  # main_st is Main Board ST stock -> 0.05
+  np.testing.assert_array_equal(ratios, np.array([0.1, 0.2, 0.2, 0.05]))
+
 
 def test_get_limit_ratio_reverse_order():
-  objs = ["SZ300477", "SZ300750", "SH600000"]
+  main_st = _sample_main_board_st_obj()
+  objs = [main_st, "SZ300477", "SZ300750", "SH600000"]
   ratios = get_limit_ratio(objs)
-  
-  np.testing.assert_array_equal(ratios, np.array([0.05, 0.2, 0.1]))
+
+  np.testing.assert_array_equal(ratios, np.array([0.05, 0.2, 0.2, 0.1]))
+
+
+def test_build_limit_ratio_rules_and_chinext_history():
+  assert build_limit_ratio({"obj": "SH600000", "name": "浦发银行", "kind": KIND_STOCK}) == 0.1
+  assert build_limit_ratio({"obj": "SH600001", "name": "ST测试", "kind": KIND_STOCK}) == 0.05
+  assert build_limit_ratio({"obj": "SZ000002", "name": "*ST测试", "kind": KIND_STOCK}) == 0.05
+  assert build_limit_ratio({"obj": "SZ300750", "name": "宁德时代", "kind": KIND_STOCK}) == 0.2
+  assert build_limit_ratio({"obj": "SZ300477", "name": "ST合纵", "kind": KIND_STOCK}) == 0.2
+  assert build_limit_ratio({"obj": "SH688001", "name": "*ST科创", "kind": KIND_STOCK}) == 0.2
+  assert build_limit_ratio({"obj": "BJ430047", "name": "ST诺思兰德", "kind": KIND_STOCK}) == 0.3
+  assert build_limit_ratio({"obj": "SH588000", "name": "科创50ETF", "kind": KIND_FUND}) == 0.2
+  assert build_limit_ratio({"obj": "SH000300", "name": "沪深300", "kind": KIND_INDEX}) == 0.0
+
+  dates = np.array(["2020-08-21", "2020-08-24", "2020-08-25"], dtype="datetime64[D]")
+  base = np.array([0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2], dtype=np.float64)
+  adj = adjust_limit_ratio_for_history(base, ["SH600000", "SZ300750", "SH688001"], dates, bars=3)
+  np.testing.assert_allclose(adj, np.array([0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.2]))
 
 def test_get_limit_ratio_empty():
   ratios = get_limit_ratio([])

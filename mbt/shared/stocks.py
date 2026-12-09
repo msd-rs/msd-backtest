@@ -8,7 +8,7 @@ from dotenv import load_dotenv, find_dotenv
 
 load_dotenv(find_dotenv())
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from collections.abc import Sequence
 import difflib
 import orjson
@@ -62,13 +62,30 @@ def parse_obj_status(name: str | None) -> int:
     return STATUS_ST
   return STATUS_NORMAL
 
-def build_limit_ratio(row: dict[str, str]) -> float:
-  obj = row.get('obj') or ''
-  name = row.get('name') or ''
-  if name.startswith("ST") or name.startswith("*ST"):
-    return 0.05
-  elif obj.startswith("SZ30") or obj.startswith("SH68"): #科创板和创业板
+def build_limit_ratio(row: dict[str, Any]) -> float:
+  """Determine daily price limit ratio from security code, name, and kind.
+
+  Order of precedence:
+    1. Index (``kind == KIND_INDEX`` or ``'index'``): ``0.0`` (no price limit).
+    2. Beijing Stock Exchange (``BJ*``): ``0.3`` (30%, including BSE ST).
+    3. ChiNext (``SZ30*``) and STAR Market (``SH68*``): ``0.2`` (20%, before ST check).
+    4. STAR Market ETFs (``SH588*``, ``SH589*``): ``0.2`` (20%).
+    5. Main Board ST (``ST``, ``*ST``, ``S*ST``, ``SST``): ``0.05`` (5%).
+    6. Standard Main Board stocks / funds: ``0.1`` (10%).
+  """
+  obj = str(row.get("obj") or "")
+  name = str(row.get("name") or "")
+  kind = row.get("kind")
+  if kind == KIND_INDEX or (isinstance(kind, str) and kind.strip().lower() == "index"):
+    return 0.0
+  if obj.startswith("BJ"):
+    return 0.3
+  if obj.startswith(("SZ30", "SH68")):
     return 0.2
+  if obj.startswith(("SH588", "SH589")):
+    return 0.2
+  if name.startswith(("ST", "*ST", "S*ST", "SST")):
+    return 0.05
   return 0.1
 
 def _get_msd_connection() -> tuple[pymsd.MsdConnection, str]:
@@ -117,7 +134,7 @@ def normalize_stocks(df: pl.DataFrame) -> pl.DataFrame:
   return df.with_columns([
     kind.alias("kind"),
     pl.col("name").map_elements(parse_obj_status, return_dtype=pl.Int8).alias("status"),
-    pl.struct([pl.col("obj"), pl.col("name")])
+    pl.struct([pl.col("obj"), pl.col("name"), kind.alias("kind")])
       .map_elements(build_limit_ratio, return_dtype=pl.Float64).alias("limit_ratio"),
   ])
 
@@ -141,6 +158,67 @@ def get_limit_ratio(objs: list[str], repeat: int = 1) -> np.ndarray:
     return df.join(ALL_STOCKS, on="obj", how="left").get_column("limit_ratio").to_numpy()
   else:
     return df.join(ALL_STOCKS, on="obj", how="left").get_column("limit_ratio").to_numpy().repeat(repeat)
+
+
+_CHINEXT_REFORM_DATE = "2020-08-24"
+_CHINEXT_REFORM_UNIX_S = 1598227200  # 2020-08-24T00:00:00Z
+
+
+def _pre_chinext_reform_mask(bar_dates: np.ndarray) -> np.ndarray | None:
+  """Return boolean mask of bars strictly before 2020-08-24, or None for non-calendar dates."""
+  if bar_dates.size == 0:
+    return None
+  if np.issubdtype(bar_dates.dtype, np.datetime64):
+    cutoff = np.datetime64(_CHINEXT_REFORM_DATE).astype(bar_dates.dtype)
+    return bar_dates < cutoff
+  if np.issubdtype(bar_dates.dtype, np.integer) or np.issubdtype(bar_dates.dtype, np.floating):
+    vals = np.asarray(bar_dates, dtype=np.float64)
+    finite = vals[np.isfinite(vals)]
+    if finite.size == 0:
+      return None
+    vmax = float(np.max(finite))
+    if vmax > 1e17:
+      return vals < (_CHINEXT_REFORM_UNIX_S * 1_000_000_000.0)
+    if vmax > 1e14:
+      return vals < (_CHINEXT_REFORM_UNIX_S * 1_000_000.0)
+    if vmax > 1e11:
+      return vals < (_CHINEXT_REFORM_UNIX_S * 1_000.0)
+    if vmax > 1e8:
+      return vals < float(_CHINEXT_REFORM_UNIX_S)
+    if 19000101.0 <= vmax <= 22000101.0:
+      return vals < 20200824.0
+    return None
+  first_str = str(bar_dates[0])
+  if len(first_str) >= 10 and first_str[4] == "-" and first_str[7] == "-":
+    return np.array([str(d)[:10] < _CHINEXT_REFORM_DATE for d in bar_dates], dtype=bool)
+  return None
+
+
+def adjust_limit_ratio_for_history(
+  limit_ratio: np.ndarray,
+  objs: Sequence[str],
+  dates: np.ndarray,
+  bars: int,
+) -> np.ndarray:
+  """Adjust historical ChiNext (``SZ30*``) daily limit ratios before 2020-08-24 from 20% to 10%."""
+  out = np.array(limit_ratio, dtype=np.float64, copy=True)
+  n_objs = len(objs)
+  if bars <= 0 or n_objs == 0 or out.size != n_objs * bars:
+    return out
+  if not any(obj.startswith("SZ30") for obj in objs):
+    return out
+  date_arr = np.asarray(dates)
+  if date_arr.size < bars:
+    return out
+  pre_mask = _pre_chinext_reform_mask(date_arr[:bars])
+  if pre_mask is None or not np.any(pre_mask):
+    return out
+  out_2d = out.reshape(n_objs, bars)
+  for g, obj in enumerate(objs):
+    if obj.startswith("SZ30"):
+      row = out_2d[g]
+      row[pre_mask & np.isclose(row, 0.2)] = 0.1
+  return out
 
 
 _SW_CATEGORY_COL_MAP: dict[str, str] = {

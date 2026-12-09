@@ -218,6 +218,12 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
     help="execution mode: 'next_vwap' (default, next-bar VWAP) or 'next_open' (next-bar open)",
   )
   parser.add_argument(
+    "--slippage",
+    type=float,
+    default=None,
+    help="execution slippage fraction (e.g. 0.001 for 10 bps), default 0.0 or env $MSD_BT_SLIPPAGE",
+  )
+  parser.add_argument(
     "--starts",
     type=str,
     default=None,
@@ -441,6 +447,10 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
     or (kv_kwargs.get("exec_mode") if kv_kwargs else None)
     or getattr(req.strategy, "exec_mode", DEFAULT_EXEC_MODE)
   )
+  if args.slippage is not None:
+    if not np.isfinite(args.slippage) or args.slippage < 0.0:
+      raise ValueError(f"Invalid --slippage {args.slippage!r}: must be finite and >= 0.0.")
+    req.slippage = float(args.slippage)
   req.fin_lookback_days = (
     args.fin_lookback_days
     or (kv_kwargs.get("fin_lookback_days") if kv_kwargs else None)
@@ -602,6 +612,44 @@ def _resolve_fin_config(req: RunRequest, fin_lookback_days: int | None) -> tuple
   return fin_fields, fin_only_year, fin_lookback_days
 
 
+def _resolve_exec_params(req: Any, strat: Any) -> tuple[float, int, float]:
+  """Resolve and validate ``(slippage, unit, tolerance)`` across CLI/spec, ``-a``, strategy, and env."""
+  kv_kwargs = getattr(req, "kv_kwargs", None) or {}
+
+  raw_slip = getattr(req, "slippage", None)
+  if raw_slip is None and "slippage" in kv_kwargs:
+    raw_slip = kv_kwargs["slippage"]
+  if raw_slip is None:
+    raw_slip = getattr(strat, "slippage", None)
+  if raw_slip is None:
+    env_slip = os.environ.get("MSD_BT_SLIPPAGE", "").strip()
+    if env_slip:
+      raw_slip = env_slip
+  slippage = 0.0 if raw_slip is None else float(raw_slip)
+  if not np.isfinite(slippage) or slippage < 0.0:
+    raise ValueError(f"Invalid slippage {slippage!r}: must be finite and >= 0.0.")
+
+  raw_unit = getattr(req, "unit", None)
+  if raw_unit is None and "unit" in kv_kwargs:
+    raw_unit = kv_kwargs["unit"]
+  if raw_unit is None:
+    raw_unit = getattr(strat, "unit", None)
+  unit = 100 if raw_unit is None else int(raw_unit)
+  if unit < 1:
+    raise ValueError(f"Invalid unit {unit!r}: must be an integer >= 1.")
+
+  raw_tol = getattr(req, "tolerance", None)
+  if raw_tol is None and "tolerance" in kv_kwargs:
+    raw_tol = kv_kwargs["tolerance"]
+  if raw_tol is None:
+    raw_tol = getattr(strat, "tolerance", None)
+  tolerance = 0.0 if raw_tol is None else float(raw_tol)
+  if not np.isfinite(tolerance) or tolerance < 0.0:
+    raise ValueError(f"Invalid tolerance {tolerance!r}: must be finite and >= 0.0.")
+
+  return slippage, unit, tolerance
+
+
 def _execute_on_dp(
   req: RunRequest,
   dp: DataProvider,
@@ -613,11 +661,22 @@ def _execute_on_dp(
   use_portfolio = getattr(req, "portfolio", False) or getattr(strat, "portfolio", False)
   custom_cash = getattr(req, "cash", None)
   bench_obj = getattr(req, "benchmark", None)
+  slippage, unit, tolerance = _resolve_exec_params(req, strat)
 
   if use_portfolio:
     init_cash = custom_cash if custom_cash is not None else 10000000.0
-    p_account = PortfolioAccount(init_cash, dp, fee=fee, benchmark=bench_obj)
-    logger.info(f"portfolio account created, initial_cash={init_cash}")
+    p_account = PortfolioAccount(
+      init_cash,
+      dp,
+      fee=fee,
+      unit=unit,
+      slippage=slippage,
+      tolerance=tolerance,
+      benchmark=bench_obj,
+    )
+    logger.info(
+      f"portfolio account created, initial_cash={init_cash}, unit={unit}, slippage={slippage}, tolerance={tolerance}"
+    )
     p_runner = PortfolioRunner(p_account, exec_mode=exec_mode)
     logger.info(f"portfolio runner created, exec_mode={exec_mode}")
     p_runner.run(strat)
@@ -627,8 +686,8 @@ def _execute_on_dp(
     return reports, dp, p_account
 
   init_cash = custom_cash if custom_cash is not None else 10000000.0
-  account = Account(init_cash, dp, fee=fee)
-  logger.info(f"account created, initial_cash={init_cash}")
+  account = Account(init_cash, dp, fee=fee, unit=unit, slippage=slippage)
+  logger.info(f"account created, initial_cash={init_cash}, unit={unit}, slippage={slippage}")
   runner = Runner(account, exec_mode=exec_mode)
   logger.info(f"runner created, exec_mode={exec_mode}")
   runner.run(strat)

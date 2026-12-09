@@ -21,7 +21,12 @@ from mbt.account import (
   Record,
 )
 from mbt.strategy import Context, Strategy
-from mbt.shared.exec_mode import DEFAULT_EXEC_MODE, validate_exec_mode
+from mbt.shared.exec_mode import (
+  DEFAULT_EXEC_MODE,
+  resolve_deal_prices,
+  resolve_limited_array,
+  validate_exec_mode,
+)
 import numpy as np
 import alpha as al
 from alpha.sim import AccountBatch, MarketData, SimConfig, Simulator
@@ -240,10 +245,11 @@ class RunnerContext(Context):
       return Position.zero()
     if self._batch is not None:
       cash, shares, raw_cost, raw_mark, adj_cost, dividends, h_bars = self._batch.state_of(g)
+      eff_h_days = (max(0, int(h_bars) - 1) if self._in_execute else int(h_bars)) if shares > 0 else 0
       if self.accounts:
         acc = self.accounts[g]
         acc.cash = cash
-        acc._holding_bars = h_bars
+        acc._holding_bars = eff_h_days
       pos = Position(
         shares,
         raw_cost,
@@ -251,7 +257,7 @@ class RunnerContext(Context):
         raw_mark_price=raw_mark,
         dividends=dividends,
         adj_cost_price=adj_cost,
-        holding_days=h_bars,
+        holding_days=eff_h_days,
       )
       i = self.dp.i
       if hasattr(self.dp, "data") and "price" in self.dp.data:
@@ -310,7 +316,10 @@ class RunnerContext(Context):
       if self._batch_holding_bars_bar != cur_bar:
         self._batch_holding_bars = self._batch.holding_bars()
         self._batch_holding_bars_bar = cur_bar
-      return int(self._batch_holding_bars[g])  # type: ignore[index]
+      hb = int(self._batch_holding_bars[g])  # type: ignore[index]
+      if self._in_execute and hb > 0:
+        return hb - 1
+      return max(0, hb)
     acc = self._get_account(obj)
     return acc.holding_days if acc is not None else 0
 
@@ -333,6 +342,34 @@ class RunnerContext(Context):
         self._batch_rors_bar = cur_bar
       return self._batch_rors
     return np.array([self.holding_ror(g) for g in range(len(self.accounts))], dtype=np.float64)
+
+
+def _build_market_data(
+  data: dict[str, np.ndarray],
+  groups: int,
+  exec_mode: str,
+  check_limit: bool,
+) -> MarketData:
+  """Construct Rust MarketData using shared exec_mode price and suspension resolvers."""
+  if "ts" not in data or "price" not in data:
+    raise ValueError("data must contain 'ts' and 'price'")
+  deal_price = resolve_deal_prices(data, exec_mode)
+  limited = resolve_limited_array(data, exec_mode, check_limit=check_limit)
+  corp_keys = ("dividend", "transfer_shares", "right_shares", "right_price")
+  if any(k in data for k in corp_keys):
+    zeros = np.zeros(len(data["price"]), dtype=np.float64)
+    corp = tuple(data.get(k, zeros) for k in corp_keys)
+  else:
+    corp = None
+  return MarketData(
+    ts=data["ts"],
+    price=data["price"],
+    deal_price=deal_price,
+    fw_price=data.get("close"),
+    limited=limited,
+    corp_actions=corp,  # type: ignore[arg-type]
+    groups=groups,
+  )
 
 
 class Runner:
@@ -425,7 +462,7 @@ class Runner:
     base_acc = accounts[0]
     warmup_b = int(getattr(dp, "warmup_bars", 0))
 
-    market = MarketData.from_dict(
+    market = _build_market_data(
       dp.data,
       groups=dp.groups,
       exec_mode=self.exec_mode,
@@ -439,7 +476,7 @@ class Runner:
       warmup_bars=warmup_b,
       start_bar=1,
       check_limit=self.check_limit,
-      fees=base_acc.fee.config,
+      fees=base_acc.fee.to_sim_rules(),
     )
 
     out_assets = dp.all("assets", create_if_not_exist=np.float64)
@@ -478,7 +515,6 @@ class Runner:
             bar_ctx.end = i + 1
             bar_ctx.apply()
             batch.apply_corporate_actions_bar(i)
-            strategy.execute(self.ctx)
             batch.step_bar(
               i,
               buy_percents,
@@ -489,6 +525,10 @@ class Runner:
               out_actions=out_actions,
               out_action_shares=out_action_shares,
             )
+            self.ctx._batch_rors_bar = -1
+            self.ctx._batch_shares_bar = -1
+            self.ctx._batch_holding_bars_bar = -1
+            strategy.execute(self.ctx)
       finally:
         self.ctx._in_execute = False
         self.ctx._batch = None
@@ -562,7 +602,7 @@ class Runner:
 
     fee_obj = fee if fee is not None else Fee.default()
     warmup_b = int(getattr(dp, "warmup_bars", 0))
-    market = MarketData.from_dict(
+    market = _build_market_data(
       dp.data,
       groups=dp.groups,
       exec_mode=eff_mode,
@@ -576,7 +616,7 @@ class Runner:
       warmup_bars=warmup_b,
       start_bar=1,
       check_limit=check_limit,
-      fees=fee_obj.config,
+      fees=fee_obj.to_sim_rules(),
     )
     sim = Simulator(market, cfg)
 
@@ -634,7 +674,6 @@ class Runner:
               bar_ctx.end = i + 1
               bar_ctx.apply()
               batch.apply_corporate_actions_bar(i)
-              strat.execute(ctx)
               batch.step_bar(
                 i,
                 ctx.buy_percents,
@@ -645,6 +684,10 @@ class Runner:
                 out_actions=out_actions,
                 out_action_shares=out_action_shares,
               )
+              ctx._batch_rors_bar = -1
+              ctx._batch_shares_bar = -1
+              ctx._batch_holding_bars_bar = -1
+              strat.execute(ctx)
         finally:
           ctx._in_execute = False
           ctx._batch = None

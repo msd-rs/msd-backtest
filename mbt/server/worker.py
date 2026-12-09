@@ -302,6 +302,8 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
   cash_str = _str_opt(spec.get("cash"))
   cash = float(cash_str) if cash_str else None
   exec_mode_override = _str_opt(spec.get("exec_mode")) or None
+  slippage_str = _str_opt(spec.get("slippage"))
+  slippage_override = float(slippage_str) if slippage_str else None
   warmup_str = _str_opt(spec.get("warmup_bars"))
   warmup_override = int(warmup_str) if warmup_str else None
   holdout = _str_opt(spec.get("holdout")) or None
@@ -381,6 +383,8 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
   req.selector = selector
   req.raw_objs = raw_objs
   req.kv_kwargs = kv_kwargs
+  if slippage_override is not None:
+    req.slippage = slippage_override
   req.strategy_path = strategy_path
 
   merged_fin: list[str] = []
@@ -487,6 +491,7 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
     metrics["pool_size"] = int(getattr(r0, "pool_size", len(selected_objs) - 1))
     metrics["traded_objs_count"] = int(getattr(r0, "traded_objs_count", 0))
     metrics["exec_mode"] = exec_mode
+    metrics["slippage"] = float(getattr(acc, "slippage", 0.0))
 
     bench_ror = (
       np.asarray(r0.benchmark_ror, dtype=np.float64)

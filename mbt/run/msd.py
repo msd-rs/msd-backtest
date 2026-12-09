@@ -10,6 +10,7 @@ import alpha as al
 import pymsd
 from mbt import DataProvider
 from mbt.shared import (
+  adjust_limit_ratio_for_history,
   apply_price_adjustment,
   compute_limit_masks,
   get_limit_ratio,
@@ -379,7 +380,8 @@ SELECT * FROM stock_shares WHERE obj in ({where_}) {shares_ts_cond}{shares_limit
             f"(available range: {start_dt_str} to {end_dt_str})."
           )
 
-  data["limit_ratio"] = get_limit_ratio(objs, repeat=dp.bars)
+  limit_ratio = get_limit_ratio(objs, repeat=dp.bars)
+  data["limit_ratio"] = adjust_limit_ratio_for_history(limit_ratio, objs, data["ts"], dp.bars)
   apply_price_adjustment(data, groups=dp.groups)
   compute_limit_masks(data, groups=dp.groups, limit_ratio=data["limit_ratio"])
   logger.info("geometric adjustment factors and mode-specific limit masks generated")

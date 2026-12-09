@@ -378,7 +378,7 @@ class FeeItem:
     commission = value * self.commission_buy
     min_commission = self.min_commission_buy
     tax = value * self.tax_buy
-    transaction_fee = self.transaction_fee_buy
+    transaction_fee = value * self.transaction_fee_buy
     return max(commission, min_commission) + tax + transaction_fee
 
   def sell(self, value: float) -> float:
@@ -387,22 +387,44 @@ class FeeItem:
     commission = value * self.commission_sell
     min_commission = self.min_commission_sell
     tax = value * self.tax_sell
-    transaction_fee = self.transaction_fee_sell
+    transaction_fee = value * self.transaction_fee_sell
     return max(commission, min_commission) + tax + transaction_fee
 
 
 DEFAULT_FEE_CONFIG: list[dict] = [
   {
-    "ts": 4102416000,
-    "commission_buy": 0.0010,
+    "ts": 0,
+    "commission_buy": 0.0003,
     "min_commission_buy": 5.0,
     "tax_buy": 0.0,
-    "transaction_fee_buy": 0.0001,
-    "commission_sell": 0.0010,
+    "transaction_fee_buy": 0.00002,
+    "commission_sell": 0.0003,
+    "min_commission_sell": 5.0,
+    "tax_sell": 0.0010,
+    "transaction_fee_sell": 0.00002,
+  },
+  {
+    "ts": 1651190400,
+    "commission_buy": 0.0003,
+    "min_commission_buy": 5.0,
+    "tax_buy": 0.0,
+    "transaction_fee_buy": 0.00001,
+    "commission_sell": 0.0003,
+    "min_commission_sell": 5.0,
+    "tax_sell": 0.0010,
+    "transaction_fee_sell": 0.00001,
+  },
+  {
+    "ts": 1693180800,
+    "commission_buy": 0.0003,
+    "min_commission_buy": 5.0,
+    "tax_buy": 0.0,
+    "transaction_fee_buy": 0.00001,
+    "commission_sell": 0.0003,
     "min_commission_sell": 5.0,
     "tax_sell": 0.0005,
-    "transaction_fee_sell": 0.0,
-  }
+    "transaction_fee_sell": 0.00001,
+  },
 ]
 
 
@@ -460,6 +482,7 @@ class Fee:
     # add a default fee item at the beginning when no fee item is provided
     if len(self.config) == 0:
       self.config = [FeeItem()]
+    self.config.sort(key=lambda x: x.ts)
 
   def apply_overrides(self, overrides: dict[str, Any] | None) -> None:
     """Apply fee parameter overrides from a dict (e.g. from CLI -a arguments)."""
@@ -604,6 +627,30 @@ class Fee:
           return self.config[0]
         return self.config[i - 1]
     return self.config[-1]
+
+  def to_sim_rules(self) -> list[FeeItem]:
+    """Convert fee rules for ``alpha.sim`` engines so transfer fees scale by trade value.
+
+    ``alpha.sim``'s Rust ``FeeRule`` adds ``transaction_fee_buy`` / ``transaction_fee_sell``
+    as a flat constant rather than multiplying by trade value, whereas ``tax_buy`` / ``tax_sell``
+    are multiplied by trade value. Folding proportional ``transaction_fee_*`` rates into
+    ``tax_*`` (with ``transaction_fee_* = 0.0``) guarantees exact bit-for-bit parity between
+    Python ``FeeItem`` and Rust ``Simulator`` / ``AccountBatch`` / ``PortfolioEngine``.
+    """
+    return [
+      FeeItem(
+        ts=item.ts,
+        commission_buy=item.commission_buy,
+        min_commission_buy=item.min_commission_buy,
+        tax_buy=item.tax_buy + item.transaction_fee_buy,
+        transaction_fee_buy=0.0,
+        commission_sell=item.commission_sell,
+        min_commission_sell=item.min_commission_sell,
+        tax_sell=item.tax_sell + item.transaction_fee_sell,
+        transaction_fee_sell=0.0,
+      )
+      for item in self.config
+    ]
 
 
 class Record:

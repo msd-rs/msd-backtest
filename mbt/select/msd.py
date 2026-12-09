@@ -7,6 +7,7 @@ import time
 from typing import Tuple
 
 from mbt.shared import (
+  adjust_limit_ratio_for_history,
   apply_price_adjustment,
   compute_limit_masks,
   get_limit_ratio,
@@ -175,6 +176,7 @@ SELECT * FROM stock_shares WHERE obj in ({where_}) {date_where} limit -{start[2]
     # and compute unadjusted mode-specific daily limit masks
     apply_price_adjustment(data, groups=len(loaded))
     limit_ratio = get_limit_ratio(loaded, repeat=bars)
+    limit_ratio = adjust_limit_ratio_for_history(limit_ratio, loaded, data["ts"], bars)
     compute_limit_masks(data, groups=len(loaded), limit_ratio=limit_ratio)
 
     full_df = pl.DataFrame(data)

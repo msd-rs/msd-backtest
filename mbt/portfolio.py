@@ -1438,7 +1438,7 @@ class PortfolioRunner:
       unit=int(acc.unit),
       slippage=float(acc.slippage),
       tolerance=float(acc.tolerance),
-      fees=acc.fee.config,
+      fees=acc.fee.to_sim_rules(),
       dividend=div_all,
       transfer_shares=trans_all,
       right_shares=rs_all,
@@ -1462,6 +1462,7 @@ class PortfolioRunner:
     engine.update_mark_to_market_strided(0, prices, out_cash, out_assets, out_ror)
 
     bar_ctx = al.Context(groups=dp.groups, flags=al.FLAG_SKIP_NAN, start=0, end=1)
+    sig_universe_mask = self.ctx._universe_mask
     self.ctx._in_execute = True
     try:
       with bar_ctx:
@@ -1477,7 +1478,6 @@ class PortfolioRunner:
             raw_prices=prices,
             fw_prices=fw_prices_all,
           )
-          strategy.execute(self.ctx)
 
           sig_i = i - 1
           skip_trade = sig_i < 0 or i < warmup_b
@@ -1506,10 +1506,15 @@ class PortfolioRunner:
             target_weights_bar=tw_bar,
             tolerance=tol_val,
             limited_all=limited_all,
-            universe_mask=self.ctx._universe_mask,
+            universe_mask=sig_universe_mask,
             raw_prices_all=prices,
             fw_prices_all=fw_prices_all,
           )
+          self.ctx._rors_bar = -1
+          self.ctx._shares_bar = -1
+
+          strategy.execute(self.ctx)
+          sig_universe_mask = self.ctx._universe_mask
     finally:
       self.ctx._in_execute = False
       self.ctx._rors_bar = -1

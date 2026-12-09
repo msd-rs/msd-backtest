@@ -118,6 +118,7 @@ def load_data(
   fin_only_year: bool = False,
   warmup_bars: int = 0,
   fin_lookback_days: int | None = None,
+  strict_limit: bool = False,
 ) -> tuple[DataProvider, list[str]]:
   """Create a DataProvider for backtesting from MSD database.
 
@@ -140,6 +141,8 @@ def load_data(
     warmup_bars: Number of warmup bars loaded prior to `start` date for indicator initialization.
     fin_lookback_days: Explicit lookback window in calendar days for financial data history.
       Defaults to 1200 days for annual reports (~3.3 years) and 500 days for quarterly reports.
+    strict_limit: If True, mark all close-sealed limit bars in ``limited_vwap``
+      (conservative assumption for ``next_vwap`` execution).
 
   Returns:
     tuple of (DataProvider, loaded_objs).
@@ -383,7 +386,12 @@ SELECT * FROM stock_shares WHERE obj in ({where_}) {shares_ts_cond}{shares_limit
   limit_ratio = get_limit_ratio(objs, repeat=dp.bars)
   data["limit_ratio"] = adjust_limit_ratio_for_history(limit_ratio, objs, data["ts"], dp.bars)
   apply_price_adjustment(data, groups=dp.groups)
-  compute_limit_masks(data, groups=dp.groups, limit_ratio=data["limit_ratio"])
+  compute_limit_masks(
+    data,
+    groups=dp.groups,
+    limit_ratio=data["limit_ratio"],
+    strict_vwap_limit=bool(strict_limit),
+  )
   logger.info("geometric adjustment factors and mode-specific limit masks generated")
 
   if dp.bars == 0:

@@ -240,6 +240,23 @@ def execute_spec(spec: dict[str, Any]) -> dict[str, Any]:
   req.kv_kwargs = kv_kwargs
   if slippage_override is not None:
     req.slippage = slippage_override
+  for attr_k, spec_k in (
+    ("max_participation", "max_participation"),
+    ("open_participation_factor", "open_participation_factor"),
+    ("impact_coeff", "impact_coeff"),
+    ("rebalance_ref_price", "rebalance_ref_price"),
+  ):
+    raw_v = spec.get(spec_k)
+    if raw_v is not None and str(raw_v).strip() != "":
+      setattr(req, attr_k, float(raw_v) if attr_k != "rebalance_ref_price" else str(raw_v).strip())
+  for bool_attr, spec_k in (
+    ("clamp_exec_price", "clamp_price"),
+    ("clamp_exec_price", "clamp_exec_price"),
+    ("dividend_tax", "dividend_tax"),
+    ("strict_limit", "strict_limit"),
+  ):
+    if spec_k in spec and spec.get(spec_k) is not None:
+      setattr(req, bool_attr, bool(spec.get(spec_k)))
   req.strategy_path = strategy_path
 
   merged_fin: list[str] = []

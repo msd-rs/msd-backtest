@@ -272,6 +272,41 @@ def compute_liquidity_diagnostics(
   return None
 
 
+def _account_execution_diagnostics(acc: Any) -> dict[str, Any]:
+  """Extract execution realism diagnostics dictionary from a single Account or PortfolioAccount."""
+  return {
+    "dividend_tax_paid": round(float(getattr(acc, "dividend_tax_paid", 0.0)), 4),
+    "partial_fill_count": int(getattr(acc, "partial_fill_count", 0)),
+    "clipped_order_value": round(float(getattr(acc, "clipped_order_value", 0.0)), 4),
+    "forfeited_rights_events": int(getattr(acc, "forfeited_rights_events", 0)),
+    "forfeited_rights_shares": round(float(getattr(acc, "forfeited_rights_shares", 0.0)), 4),
+    "forfeited_rights_loss": round(float(getattr(acc, "forfeited_rights_loss", 0.0)), 4),
+  }
+
+
+def _aggregate_execution_diagnostics(
+  reports: list["Report"], account: Any = None
+) -> dict[str, Any]:
+  """Aggregate execution realism diagnostics across reports or fallback account."""
+  diags = [
+    r.execution_diagnostics
+    for r in reports
+    if getattr(r, "execution_diagnostics", None)
+  ]
+  if diags:
+    return {
+      "dividend_tax_paid": round(sum(float(d.get("dividend_tax_paid", 0.0)) for d in diags), 4),
+      "partial_fill_count": sum(int(d.get("partial_fill_count", 0)) for d in diags),
+      "clipped_order_value": round(sum(float(d.get("clipped_order_value", 0.0)) for d in diags), 4),
+      "forfeited_rights_events": sum(int(d.get("forfeited_rights_events", 0)) for d in diags),
+      "forfeited_rights_shares": round(sum(float(d.get("forfeited_rights_shares", 0.0)) for d in diags), 4),
+      "forfeited_rights_loss": round(sum(float(d.get("forfeited_rights_loss", 0.0)) for d in diags), 4),
+    }
+  if account is not None:
+    return _account_execution_diagnostics(account)
+  return {}
+
+
 def _extract_years_array(dates: np.ndarray) -> np.ndarray | None:
   """Parse a date array into calendar years in [1900, 2200], or None for synthetic indices."""
   if dates is None or len(dates) == 0:
@@ -469,6 +504,7 @@ class Report:
   pool_size: int = 0
   traded_objs_count: int = 0
   liquidity_diagnostics: dict[str, Any] | None = None
+  execution_diagnostics: dict[str, Any] = dataclasses.field(default_factory=dict)
   
 
   def __init__(self, obj: str, dp: DataProvider , account: Account ):
@@ -560,6 +596,7 @@ class Report:
     r.trades = d.get('trades', [])
     r.attribution = d.get('attribution', [])
     r.diagnostics = d.get('diagnostics', None)
+    r.execution_diagnostics = d.get('execution_diagnostics', {}) or {}
     b_ror = d.get('benchmark_ror', None)
     r.benchmark_ror = np.array(b_ror, dtype='float64') if b_ror is not None else None
     r.benchmark_obj = d.get('benchmark_obj', '')
@@ -1111,6 +1148,7 @@ def build_report(
     r.pool_size = 0
     r.traded_objs_count = 0
     r.liquidity_diagnostics = _compute_account_liquidity(dp, accounts[i], i, slice_start)
+    r.execution_diagnostics = _account_execution_diagnostics(accounts[i])
     reports.append(r)
 
   return reports
@@ -1541,6 +1579,7 @@ def build_portfolio_report(
   )
   r.annual_breakdown = compute_annual_breakdown(r)
   r.liquidity_diagnostics = _compute_portfolio_liquidity(dp, r.records, warmup_bars=w)
+  r.execution_diagnostics = _account_execution_diagnostics(account)
 
   return [r]
 
@@ -1563,6 +1602,8 @@ def build_json_report(reports: list[Report]) -> dict:
       d["diagnostics"] = report.diagnostics
     if getattr(report, "liquidity_diagnostics", None):
       d["liquidity_diagnostics"] = report.liquidity_diagnostics
+    if getattr(report, "execution_diagnostics", None):
+      d["execution_diagnostics"] = report.execution_diagnostics
     data[report.obj] = d
   return data
 
@@ -1681,6 +1722,23 @@ def build_markdown_summary(
       "Reduce `-c/--cash` or add liquidity/capacity constraints.",
     ])
 
+  exec_diag = _aggregate_execution_diagnostics(reports, account=r0_acc)
+  if exec_diag.get("forfeited_rights_events", 0) > 0:
+    lines.extend([
+      "",
+      "> [!WARNING]",
+      f"> **Forfeited Paid Rights Warning**: {exec_diag['forfeited_rights_events']:,} paid rights offering event(s) "
+      f"could not be fully subscribed due to insufficient cash ({exec_diag['forfeited_rights_shares']:,.0f} shares forfeited, "
+      f"estimated foregone ex-rights value: **{exec_diag['forfeited_rights_loss']:,.2f}**). Keep cash buffer or reserve liquidity before ex-rights.",
+    ])
+  if exec_diag.get("partial_fill_count", 0) > 0:
+    lines.extend([
+      "",
+      "> [!NOTE]",
+      f"> **Volume Participation Clipping**: {exec_diag['partial_fill_count']:,} order(s) clipped by `max_participation` cap "
+      f"(total unexecuted notional: {exec_diag['clipped_order_value']:,.2f}).",
+    ])
+
   if total == 1:
     r = reports[0]
     cagr = getattr(r, "cagr", None)
@@ -1735,6 +1793,14 @@ def build_markdown_summary(
         lines.append(
           f"| liquidity_warn_trades (>5%) | {liq_diag['warn_count']} / {liq_diag['evaluated_trades']} |"
         )
+    if exec_diag.get("dividend_tax_paid", 0.0) > 0.0:
+      lines.append(f"| dividend_tax_paid | {exec_diag['dividend_tax_paid']:,.2f} |")
+    if exec_diag.get("partial_fill_count", 0) > 0:
+      lines.append(f"| partial_fill_count | {exec_diag['partial_fill_count']} |")
+      lines.append(f"| clipped_order_value | {exec_diag['clipped_order_value']:,.2f} |")
+    if exec_diag.get("forfeited_rights_events", 0) > 0:
+      lines.append(f"| forfeited_rights_events | {exec_diag['forfeited_rights_events']} |")
+      lines.append(f"| forfeited_rights_loss | {exec_diag['forfeited_rights_loss']:,.2f} |")
 
     annual = getattr(r, "annual_breakdown", None) or compute_annual_breakdown(r)
     if annual:
@@ -1821,7 +1887,7 @@ def build_markdown_summary(
   is_portfolio = (
     (total == 1 and reports[0].obj == "PORTFOLIO")
     or hasattr(acc, "portfolio_assets")
-    or bool(records)
+    or (bool(records) and hasattr(records[0], "obj"))
   )
   if is_portfolio and (acc is not None or records is not None):
     dp_ref = getattr(acc, "dp", None) if acc else getattr(reports[0], "dp", None)

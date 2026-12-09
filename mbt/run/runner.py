@@ -1,6 +1,7 @@
 # Copyright 2026 MSD-RS Project LiJia
 # SPDX-License-Identifier: BSD-2-Clause
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 import logging
 
@@ -19,14 +20,17 @@ from mbt.account import (
   Operation,
   Position,
   Record,
+  validate_realism_params,
 )
 from mbt.strategy import Context, Strategy
 from mbt.shared.exec_mode import (
   DEFAULT_EXEC_MODE,
+  compute_daily_volatility,
   resolve_deal_prices,
   resolve_limited_array,
   validate_exec_mode,
 )
+from mbt.shared.stocks import get_price_tick
 import numpy as np
 import alpha as al
 from alpha.sim import AccountBatch, MarketData, SimConfig, Simulator
@@ -349,6 +353,11 @@ def _build_market_data(
   groups: int,
   exec_mode: str,
   check_limit: bool,
+  *,
+  impact_coeff: float = 0.0,
+  clamp_exec_price: bool = False,
+  objs: Sequence[str] | None = None,
+  price_tick: np.ndarray | None = None,
 ) -> MarketData:
   """Construct Rust MarketData using shared exec_mode price and suspension resolvers."""
   if "ts" not in data or "price" not in data:
@@ -361,6 +370,18 @@ def _build_market_data(
     corp = tuple(data.get(k, zeros) for k in corp_keys)
   else:
     corp = None
+  if "volatility" in data:
+    vol_sigma = data["volatility"]
+  elif impact_coeff > 0.0:
+    vol_sigma = compute_daily_volatility(data, groups)
+  else:
+    vol_sigma = None
+  if price_tick is not None:
+    tick_arr = price_tick
+  elif clamp_exec_price and objs is not None:
+    tick_arr = get_price_tick(objs)
+  else:
+    tick_arr = data.get("price_tick")
   return MarketData(
     ts=data["ts"],
     price=data["price"],
@@ -368,6 +389,12 @@ def _build_market_data(
     fw_price=data.get("close"),
     limited=limited,
     corp_actions=corp,  # type: ignore[arg-type]
+    volume=data.get("volume"),
+    amount=data.get("amount"),
+    volatility=vol_sigma,
+    limit_up_price=data.get("limit_up_price"),
+    limit_down_price=data.get("limit_down_price"),
+    price_tick=tick_arr,
     groups=groups,
   )
 
@@ -405,6 +432,12 @@ class Runner:
     per_assets_arr = snapshot["per_assets"].tolist()
     deducted_arr = snapshot["deducted"].tolist()
     holding_bars_arr = snapshot["holding_bars"].tolist()
+    div_tax_arr = snapshot["dividend_tax_paid"].tolist() if "dividend_tax_paid" in snapshot else [0.0] * len(accounts)
+    pf_cnt_arr = snapshot["partial_fill_count"].tolist() if "partial_fill_count" in snapshot else [0] * len(accounts)
+    clip_val_arr = snapshot["clipped_order_value"].tolist() if "clipped_order_value" in snapshot else [0.0] * len(accounts)
+    forf_ev_arr = snapshot["forfeited_rights_events"].tolist() if "forfeited_rights_events" in snapshot else [0] * len(accounts)
+    forf_sh_arr = snapshot["forfeited_rights_shares"].tolist() if "forfeited_rights_shares" in snapshot else [0.0] * len(accounts)
+    forf_loss_arr = snapshot["forfeited_rights_loss"].tolist() if "forfeited_rights_loss" in snapshot else [0.0] * len(accounts)
 
     n_acc = len(accounts)
     if trades and len(trades.get("bar", ())) > 0:
@@ -437,6 +470,12 @@ class Runner:
       acc.deducted = deducted_arr[g]
       acc.per_assets = per_assets_arr[g]
       acc._holding_bars = holding_bars_arr[g]
+      acc.dividend_tax_paid = float(div_tax_arr[g])
+      acc.partial_fill_count = int(pf_cnt_arr[g])
+      acc.clipped_order_value = float(clip_val_arr[g])
+      acc.forfeited_rights_events = int(forf_ev_arr[g])
+      acc.forfeited_rights_shares = float(forf_sh_arr[g])
+      acc.forfeited_rights_loss = float(forf_loss_arr[g])
       acc.position = Position(
         shares_arr[g],
         raw_cost_arr[g],
@@ -467,6 +506,10 @@ class Runner:
       groups=dp.groups,
       exec_mode=self.exec_mode,
       check_limit=self.check_limit,
+      impact_coeff=base_acc.impact_coeff,
+      clamp_exec_price=base_acc.clamp_exec_price,
+      objs=getattr(dp, "objs", None),
+      price_tick=base_acc.price_tick,
     )
     cfg = SimConfig(
       initial_cash=float(base_acc.initial_cash),
@@ -477,6 +520,11 @@ class Runner:
       start_bar=1,
       check_limit=self.check_limit,
       fees=base_acc.fee.to_sim_rules(),
+      max_participation=base_acc.max_participation,
+      open_participation_factor=base_acc.open_participation_factor,
+      impact_coeff=base_acc.impact_coeff,
+      clamp_exec_price=base_acc.clamp_exec_price,
+      dividend_tax=base_acc.dividend_tax,
     )
 
     out_assets = dp.all("assets", create_if_not_exist=np.float64)
@@ -574,6 +622,11 @@ class Runner:
     exec_mode: str | None = None,
     check_limit: bool = True,
     exclude_benchmark: bool = True,
+    max_participation: float | None = None,
+    open_participation_factor: float = 0.15,
+    impact_coeff: float = 0.0,
+    clamp_exec_price: bool = False,
+    dividend_tax: bool = False,
   ) -> list[dict[str, Any]]:
     """Run a batch parameter sweep reusing a single MarketData and output buffer set.
 
@@ -599,6 +652,11 @@ class Runner:
     eff_mode = validate_exec_mode(
       exec_mode or getattr(strategy_cls, "exec_mode", DEFAULT_EXEC_MODE)
     )
+    validate_realism_params(
+      max_participation=max_participation,
+      open_participation_factor=open_participation_factor,
+      impact_coeff=impact_coeff,
+    )
 
     fee_obj = fee if fee is not None else Fee.default()
     warmup_b = int(getattr(dp, "warmup_bars", 0))
@@ -607,6 +665,9 @@ class Runner:
       groups=dp.groups,
       exec_mode=eff_mode,
       check_limit=check_limit,
+      impact_coeff=impact_coeff,
+      clamp_exec_price=clamp_exec_price,
+      objs=getattr(dp, "objs", None),
     )
     cfg = SimConfig(
       initial_cash=float(initial_cash),
@@ -617,6 +678,11 @@ class Runner:
       start_bar=1,
       check_limit=check_limit,
       fees=fee_obj.to_sim_rules(),
+      max_participation=max_participation,
+      open_participation_factor=float(open_participation_factor),
+      impact_coeff=float(impact_coeff),
+      clamp_exec_price=bool(clamp_exec_price),
+      dividend_tax=bool(dividend_tax),
     )
     sim = Simulator(market, cfg)
 

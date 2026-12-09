@@ -74,6 +74,7 @@ class QuantileAnalysis:
   market_nav: np.ndarray
   benchmark_nav: np.ndarray | None
   cost_bps: float = 0.0
+  cost_comparison: dict[str, Any] = dataclasses.field(default_factory=dict)
 
   def to_dict(self, include_series: bool = False) -> dict[str, Any]:
     d: dict[str, Any] = {
@@ -81,6 +82,7 @@ class QuantileAnalysis:
       "n_quantiles": self.n_quantiles,
       "monotonicity": self.monotonicity,
       "cost_bps": self.cost_bps,
+      "cost_comparison": self.cost_comparison,
       "quantiles": [q.to_dict() for q in self.quantiles],
       "long_short": self.long_short.to_dict(),
       "long_excess_market": self.long_excess_market.to_dict(),
@@ -423,6 +425,7 @@ def compute_quantile_analyses(
     n_quantiles,
     entry_lag=fwd_set.entry_lag,
     entry_mask=entry_ok_at_s,
+    exit_mask=fwd_set.sell_mask,
   )
 
   has_bench = benchmark_daily_ret is not None and len(benchmark_daily_ret) == bars
@@ -531,6 +534,59 @@ def compute_quantile_analyses(
 
     mono = _spearman_1d(q_ranks, np.asarray(q_mean_fwd, dtype=np.float64))
 
+    # Gross (0 bps) vs Net (cost_bps or 15 bps default reference) side-by-side comparison
+    gross_top_raw = np.array(tranche_all[pi, n_quantiles - 1], dtype=np.float64, copy=True)
+    gross_bot_raw = np.array(tranche_all[pi, 0], dtype=np.float64, copy=True)
+    gross_ls_raw = np.where(
+      np.isfinite(gross_top_raw) & np.isfinite(gross_bot_raw),
+      gross_top_raw - gross_bot_raw,
+      np.nan,
+    )
+    gross_top_m, _ = _portfolio_stats_from_daily(
+      gross_top_raw, label="GrossTop", mean_period_ret=q_mean_fwd[-1], daily_turnover=q_turnovers[-1]
+    )
+    gross_ls_m, _ = _portfolio_stats_from_daily(
+      gross_ls_raw,
+      label="GrossLS",
+      mean_period_ret=q_mean_fwd[-1] - q_mean_fwd[0],
+      daily_turnover=q_turnovers[-1] + q_turnovers[0],
+    )
+    ref_bps = float(cost_bps) if cost_bps > 0.0 else 15.0
+    if cost_bps > 0.0:
+      net_top_m = q_metrics[-1]
+      net_ls_m = ls_metrics
+    else:
+      drag_top = 2.0 * q_turnovers[-1] * ref_bps * 1e-4
+      drag_bot = 2.0 * q_turnovers[0] * ref_bps * 1e-4
+      net_top_raw = np.where(np.isfinite(gross_top_raw), gross_top_raw - drag_top, np.nan)
+      net_bot_raw = np.where(np.isfinite(gross_bot_raw), gross_bot_raw - drag_bot, np.nan)
+      net_ls_raw = np.where(
+        np.isfinite(net_top_raw) & np.isfinite(net_bot_raw),
+        net_top_raw - net_bot_raw,
+        np.nan,
+      )
+      net_top_m, _ = _portfolio_stats_from_daily(
+        net_top_raw, label="NetTop", mean_period_ret=q_mean_fwd[-1], daily_turnover=q_turnovers[-1]
+      )
+      net_ls_m, _ = _portfolio_stats_from_daily(
+        net_ls_raw,
+        label="NetLS",
+        mean_period_ret=q_mean_fwd[-1] - q_mean_fwd[0],
+        daily_turnover=q_turnovers[-1] + q_turnovers[0],
+      )
+    cost_cmp = {
+      "ref_cost_bps": ref_bps,
+      "is_custom_cost": bool(cost_bps > 0.0),
+      "gross_top_ann_return": gross_top_m.ann_return,
+      "net_top_ann_return": net_top_m.ann_return,
+      "gross_top_sharpe": gross_top_m.sharpe,
+      "net_top_sharpe": net_top_m.sharpe,
+      "gross_ls_ann_return": gross_ls_m.ann_return,
+      "net_ls_ann_return": net_ls_m.ann_return,
+      "gross_ls_sharpe": gross_ls_m.sharpe,
+      "net_ls_sharpe": net_ls_m.sharpe,
+    }
+
     results[period] = QuantileAnalysis(
       period=period,
       n_quantiles=int(n_quantiles),
@@ -545,6 +601,7 @@ def compute_quantile_analyses(
       market_nav=market_nav,
       benchmark_nav=bench_nav,
       cost_bps=float(cost_bps),
+      cost_comparison=cost_cmp,
     )
 
   return results

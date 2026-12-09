@@ -38,6 +38,64 @@ class ForwardReturnSet:
   entry_lag: int
   suspended_ratio: float
   limit_filtered_ratio: float
+  sell_mask: np.ndarray | None = None
+  exit_limit_filtered_ratio: float = 0.0
+
+
+def _compute_valid_bar(panel: Panel) -> np.ndarray:
+  """Return boolean ``(n_objs, bars)`` mask where prices and volume are positive finite."""
+  close = np.asarray(panel.column("close"), dtype=np.float64)
+  open_ = np.asarray(panel.column("open"), dtype=np.float64)
+
+  valid_bar = np.isfinite(close) & (close > 0.0) & np.isfinite(open_) & (open_ > 0.0)
+  if "raw_close" in panel.columns:
+    raw_close = np.asarray(panel.column("raw_close"), dtype=np.float64)
+    valid_bar = valid_bar & np.isfinite(raw_close) & (raw_close > 0.0)
+  if "raw_open" in panel.columns:
+    raw_open = np.asarray(panel.column("raw_open"), dtype=np.float64)
+    valid_bar = valid_bar & np.isfinite(raw_open) & (raw_open > 0.0)
+  if "volume" in panel.columns:
+    vol = np.asarray(panel.column("volume"), dtype=np.float64)
+    valid_bar = valid_bar & np.isfinite(vol) & (vol > 0.0)
+  return valid_bar
+
+
+def _resolve_lim_col(panel: Panel, entry: str) -> str | None:
+  pref_col = "limited_vwap" if entry == "next_vwap" else "limited_open"
+  if pref_col in panel.columns:
+    return pref_col
+  if "limited" in panel.columns:
+    return "limited"
+  return None
+
+
+def _build_sell_mask(
+  panel: Panel,
+  *,
+  valid_bar: np.ndarray,
+  entry: str = DEFAULT_ENTRY_MODE,
+  exclude_limit: bool = True,
+) -> tuple[np.ndarray, float]:
+  """Build boolean ``(n_objs, bars)`` exit-tradability mask (filters suspension & limit-down)."""
+  sell_mask = valid_bar.copy()
+  if entry == "next_vwap":
+    if "vwap" in panel.columns:
+      vwap = np.asarray(panel.column("vwap"), dtype=np.float64)
+      sell_mask &= np.isfinite(vwap) & (vwap > 0.0)
+    if "raw_vwap" in panel.columns:
+      raw_vwap = np.asarray(panel.column("raw_vwap"), dtype=np.float64)
+      sell_mask &= np.isfinite(raw_vwap) & (raw_vwap > 0.0)
+
+  exit_limit_filtered_ratio = 0.0
+  lim_col = _resolve_lim_col(panel, entry) if exclude_limit else None
+  if lim_col is not None:
+    limited = np.asarray(panel.column(lim_col))
+    is_limit_down = limited == -1
+    n_valid = int(np.sum(valid_bar))
+    if n_valid > 0:
+      exit_limit_filtered_ratio = float(np.sum(valid_bar & is_limit_down) / n_valid)
+    sell_mask &= ~is_limit_down
+  return sell_mask, exit_limit_filtered_ratio
 
 
 def build_tradability_masks(
@@ -71,21 +129,7 @@ def build_tradability_masks(
     )
 
   n_objs, bars = panel.n_objs, panel.bars
-  close = np.asarray(panel.column("close"), dtype=np.float64)
-  open_ = np.asarray(panel.column("open"), dtype=np.float64)
-
-  valid_price = np.isfinite(close) & (close > 0.0) & np.isfinite(open_) & (open_ > 0.0)
-  if "raw_close" in panel.columns:
-    raw_close = np.asarray(panel.column("raw_close"), dtype=np.float64)
-    valid_price = valid_price & np.isfinite(raw_close) & (raw_close > 0.0)
-  if "raw_open" in panel.columns:
-    raw_open = np.asarray(panel.column("raw_open"), dtype=np.float64)
-    valid_price = valid_price & np.isfinite(raw_open) & (raw_open > 0.0)
-  if "volume" in panel.columns:
-    vol = np.asarray(panel.column("volume"), dtype=np.float64)
-    valid_bar = valid_price & np.isfinite(vol) & (vol > 0.0)
-  else:
-    valid_bar = valid_price
+  valid_bar = _compute_valid_bar(panel)
 
   total_cells = max(1, n_objs * bars)
   suspended_ratio = float(1.0 - np.sum(valid_bar) / total_cells)
@@ -108,13 +152,7 @@ def build_tradability_masks(
       buy_mask &= np.isfinite(raw_vwap) & (raw_vwap > 0.0)
 
   limit_filtered_ratio = 0.0
-  lim_col = None
-  if exclude_limit:
-    pref_col = "limited_vwap" if entry == "next_vwap" else "limited_open"
-    if pref_col in panel.columns:
-      lim_col = pref_col
-    elif "limited" in panel.columns:
-      lim_col = "limited"
+  lim_col = _resolve_lim_col(panel, entry) if exclude_limit else None
   if lim_col is not None:
     limited = np.asarray(panel.column(lim_col))
     is_limit_up = limited == 1
@@ -186,6 +224,21 @@ def compute_forward_returns(
     exclude_limit=exclude_limit,
     min_listed_days=min_listed_days,
   )
+  valid_bar = _compute_valid_bar(panel)
+  sell_mask, exit_limit_ratio = _build_sell_mask(
+    panel,
+    valid_bar=valid_bar,
+    entry=entry,
+    exclude_limit=exclude_limit,
+  )
+
+  # Next sellable bar index >= u for each (g, u), or -1 if un-sellable to horizon end
+  next_sell_idx = np.full((n_objs, bars), -1, dtype=np.int64)
+  if bars > 0 and n_objs > 0:
+    nxt = np.full(n_objs, -1, dtype=np.int64)
+    for t in range(bars - 1, -1, -1):
+      nxt = np.where(sell_mask[:, t], t, nxt)
+      next_sell_idx[:, t] = nxt
 
   fwd: dict[int, np.ndarray] = {}
 
@@ -201,10 +254,13 @@ def compute_forward_returns(
       if bars > p + 1:
         end_t = bars - 1 - p
         p_in = vwap[:, 1 : 1 + end_t]
-        p_out = vwap[:, 1 + p : 1 + p + end_t]
+        u_act = next_sell_idx[:, 1 + p : 1 + p + end_t]
+        valid_exit = u_act >= 0
+        p_out = np.take_along_axis(vwap, np.maximum(u_act, 0), axis=1)
         ok = (
           signal_mask[:, :end_t]
           & buy_mask[:, 1 : 1 + end_t]
+          & valid_exit
           & np.isfinite(p_in) & (p_in > 0.0)
           & np.isfinite(p_out) & (p_out > 0.0)
         )
@@ -226,16 +282,19 @@ def compute_forward_returns(
     entry_lag = 1
 
   elif entry == "next_open":
-    # Enter at open[t+1], exit at open[t+1+p]
+    # Enter at open[t+1], exit at open[u >= t+1+p] where sell_mask is True
     for p in norm_periods:
       mat = np.full((n_objs, bars), np.nan, dtype=np.float64)
       if bars > p + 1:
         end_t = bars - 1 - p
         p_in = open_[:, 1 : 1 + end_t]
-        p_out = open_[:, 1 + p : 1 + p + end_t]
+        u_act = next_sell_idx[:, 1 + p : 1 + p + end_t]
+        valid_exit = u_act >= 0
+        p_out = np.take_along_axis(open_, np.maximum(u_act, 0), axis=1)
         ok = (
           signal_mask[:, :end_t]
           & buy_mask[:, 1 : 1 + end_t]
+          & valid_exit
           & np.isfinite(p_in) & (p_in > 0.0)
           & np.isfinite(p_out) & (p_out > 0.0)
         )
@@ -257,7 +316,7 @@ def compute_forward_returns(
     entry_lag = 1
 
   else:
-    # entry == "open_close": enter at open[t+1], exit at close[t+p] via Rust-accelerated al.FRET
+    # entry == "open_close": enter at open[t+1], exit at close[u >= t+p] (carry over if blocked)
     open_flat = np.ascontiguousarray(open_, dtype=np.float64).reshape(-1)
     close_flat = np.ascontiguousarray(close, dtype=np.float64).reshape(-1)
     calc_flat = np.ascontiguousarray(buy_mask, dtype=np.float64).reshape(-1)
@@ -266,7 +325,25 @@ def compute_forward_returns(
         fret_2d = np.asarray(
           al.FRET(open_flat, close_flat, calc_flat, 1, p), dtype=np.float64
         ).reshape(n_objs, bars)
-        fwd[p] = np.where(signal_mask, fret_2d, np.nan)
+        mat = np.where(signal_mask, fret_2d, np.nan)
+        if bars > p:
+          end_t = bars - p
+          u_act = next_sell_idx[:, p : p + end_t]
+          p_in = open_[:, 1 : 1 + end_t]
+          p_out = np.take_along_axis(close, np.maximum(u_act, 0), axis=1)
+          nom_idx = np.arange(p, p + end_t, dtype=np.int64)[None, :]
+          need_adj = u_act != nom_idx
+          ok_adj = (
+            signal_mask[:, :end_t]
+            & buy_mask[:, 1 : 1 + end_t]
+            & (u_act >= 0)
+            & np.isfinite(p_in) & (p_in > 0.0)
+            & np.isfinite(p_out) & (p_out > 0.0)
+          )
+          with np.errstate(divide="ignore", invalid="ignore"):
+            carry_ret = np.where(ok_adj, p_out / p_in - 1.0, np.nan)
+          mat[:, :end_t] = np.where(need_adj, carry_ret, mat[:, :end_t])
+        fwd[p] = mat
 
     # First holding day d = t+1 earns open[d] -> close[d]; subsequent days earn close[d-1] -> close[d]
     step_first = np.full((n_objs, bars), np.nan, dtype=np.float64)
@@ -294,4 +371,6 @@ def compute_forward_returns(
     entry_lag=entry_lag,
     suspended_ratio=susp_ratio,
     limit_filtered_ratio=limit_ratio,
+    sell_mask=sell_mask,
+    exit_limit_filtered_ratio=exit_limit_ratio,
   )

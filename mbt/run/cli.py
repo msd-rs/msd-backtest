@@ -23,6 +23,7 @@ from mbt import (
   Selector,
   StaticSelector,
 )
+from mbt.account import validate_realism_params
 from mbt.run import (
   Report,
   build_report,
@@ -222,6 +223,49 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
     type=float,
     default=None,
     help="execution slippage fraction (e.g. 0.001 for 10 bps), default 0.0 or env $MSD_BT_SLIPPAGE",
+  )
+  parser.add_argument(
+    "--max-participation",
+    type=float,
+    default=None,
+    help="max fraction of bar volume allowed per order in (0, 1] (e.g. 0.05 for 5%%)",
+  )
+  parser.add_argument(
+    "--open-participation-factor",
+    type=float,
+    default=None,
+    help="open call auction liquidity cap factor as fraction of daily volume (default: 0.15)",
+  )
+  parser.add_argument(
+    "--impact-coeff",
+    type=float,
+    default=None,
+    help="square-root market impact coefficient Y (>= 0, default: 0.0)",
+  )
+  parser.add_argument(
+    "--clamp-price",
+    action="store_true",
+    default=False,
+    help="round execution prices to valid security tick (0.01/0.001) and clamp to daily limit bounds",
+  )
+  parser.add_argument(
+    "--dividend-tax",
+    action="store_true",
+    default=False,
+    help="enable A-share differential dividend personal income tax (20%% <=30d, 10%% 31-365d, 0%% >365d)",
+  )
+  parser.add_argument(
+    "--strict-limit",
+    action="store_true",
+    default=False,
+    help="conservatively block next_vwap trades on all close-sealed limit bars",
+  )
+  parser.add_argument(
+    "--rebalance-ref-price",
+    type=str,
+    choices=["deal", "signal_close"],
+    default=None,
+    help="portfolio rebalance sizing reference price: 'deal' (default) or 'signal_close'",
   )
   parser.add_argument(
     "--starts",
@@ -451,6 +495,20 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
     if not np.isfinite(args.slippage) or args.slippage < 0.0:
       raise ValueError(f"Invalid --slippage {args.slippage!r}: must be finite and >= 0.0.")
     req.slippage = float(args.slippage)
+  if args.max_participation is not None:
+    req.max_participation = float(args.max_participation)
+  if args.open_participation_factor is not None:
+    req.open_participation_factor = float(args.open_participation_factor)
+  if args.impact_coeff is not None:
+    req.impact_coeff = float(args.impact_coeff)
+  if args.clamp_price:
+    req.clamp_exec_price = True
+  if args.dividend_tax:
+    req.dividend_tax = True
+  if args.strict_limit:
+    req.strict_limit = True
+  if args.rebalance_ref_price is not None:
+    req.rebalance_ref_price = str(args.rebalance_ref_price)
   req.fin_lookback_days = (
     args.fin_lookback_days
     or (kv_kwargs.get("fin_lookback_days") if kv_kwargs else None)
@@ -650,6 +708,50 @@ def _resolve_exec_params(req: Any, strat: Any) -> tuple[float, int, float]:
   return slippage, unit, tolerance
 
 
+def _resolve_realism_params(req: Any, strat: Any) -> dict[str, Any]:
+  """Resolve and validate execution realism settings across CLI, ``-a``, and strategy."""
+  kv_kwargs = getattr(req, "kv_kwargs", None) or {}
+
+  def _pick(attr: str, *keys: str, default: Any = None) -> Any:
+    v = getattr(req, attr, None)
+    if v is None:
+      for k in keys:
+        if k in kv_kwargs and kv_kwargs[k] is not None:
+          v = kv_kwargs[k]
+          break
+    if v is None:
+      for k in (attr, *keys):
+        if hasattr(strat, k) and getattr(strat, k) is not None:
+          v = getattr(strat, k)
+          break
+    return default if v is None else v
+
+  max_part_raw = _pick("max_participation", "max_participation", default=None)
+  max_participation = float(max_part_raw) if max_part_raw is not None else None
+  open_part = float(_pick("open_participation_factor", "open_participation_factor", default=0.15))
+  impact_coeff = float(_pick("impact_coeff", "impact_coeff", default=0.0))
+  clamp_exec_price = bool(_pick("clamp_exec_price", "clamp_exec_price", "clamp_price", default=False))
+  dividend_tax = bool(_pick("dividend_tax", "dividend_tax", default=False))
+  strict_limit = bool(_pick("strict_limit", "strict_limit", default=False))
+  rebalance_ref_price = str(_pick("rebalance_ref_price", "rebalance_ref_price", default="deal"))
+
+  validate_realism_params(
+    max_participation=max_participation,
+    open_participation_factor=open_part,
+    impact_coeff=impact_coeff,
+    rebalance_ref_price=rebalance_ref_price,
+  )
+  return {
+    "max_participation": max_participation,
+    "open_participation_factor": open_part,
+    "impact_coeff": impact_coeff,
+    "clamp_exec_price": clamp_exec_price,
+    "dividend_tax": dividend_tax,
+    "strict_limit": strict_limit,
+    "rebalance_ref_price": rebalance_ref_price,
+  }
+
+
 def _execute_on_dp(
   req: RunRequest,
   dp: DataProvider,
@@ -662,6 +764,7 @@ def _execute_on_dp(
   custom_cash = getattr(req, "cash", None)
   bench_obj = getattr(req, "benchmark", None)
   slippage, unit, tolerance = _resolve_exec_params(req, strat)
+  realism = _resolve_realism_params(req, strat)
 
   if use_portfolio:
     init_cash = custom_cash if custom_cash is not None else 10000000.0
@@ -673,6 +776,12 @@ def _execute_on_dp(
       slippage=slippage,
       tolerance=tolerance,
       benchmark=bench_obj,
+      max_participation=realism["max_participation"],
+      open_participation_factor=realism["open_participation_factor"],
+      impact_coeff=realism["impact_coeff"],
+      clamp_exec_price=realism["clamp_exec_price"],
+      dividend_tax=realism["dividend_tax"],
+      rebalance_ref_price=realism["rebalance_ref_price"],
     )
     logger.info(
       f"portfolio account created, initial_cash={init_cash}, unit={unit}, slippage={slippage}, tolerance={tolerance}"
@@ -686,7 +795,18 @@ def _execute_on_dp(
     return reports, dp, p_account
 
   init_cash = custom_cash if custom_cash is not None else 10000000.0
-  account = Account(init_cash, dp, fee=fee, unit=unit, slippage=slippage)
+  account = Account(
+    init_cash,
+    dp,
+    fee=fee,
+    unit=unit,
+    slippage=slippage,
+    max_participation=realism["max_participation"],
+    open_participation_factor=realism["open_participation_factor"],
+    impact_coeff=realism["impact_coeff"],
+    clamp_exec_price=realism["clamp_exec_price"],
+    dividend_tax=realism["dividend_tax"],
+  )
   logger.info(f"account created, initial_cash={init_cash}, unit={unit}, slippage={slippage}")
   runner = Runner(account, exec_mode=exec_mode)
   logger.info(f"runner created, exec_mode={exec_mode}")
@@ -750,6 +870,7 @@ def run_single_period(
     cur_objs.insert(0, req.benchmark)
     selected_objs = cur_objs
 
+  realism = _resolve_realism_params(req, req.strategy)
   dp, objs = load_data(
     msd_host,
     selected_objs,
@@ -759,6 +880,7 @@ def run_single_period(
     fin_only_year=fin_only_year,
     warmup_bars=warmup_bars,
     fin_lookback_days=fin_lookback_days,
+    strict_limit=realism["strict_limit"],
   )
   logger.info(
     f"data loaded, objs: {len(objs)}, bars per obj: {dp.bars}, total_bars: {dp.groups * dp.bars}"

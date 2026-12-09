@@ -253,6 +253,17 @@ class FactorReport:
         f"{_fmt_pct(sb.ann_vol)} | **{_fmt_num(sb.sharpe, 2)}** | {_fmt_pct(sb.max_drawdown)} | "
         f"{_fmt_pct(sb.total_return)} | {_fmt_pct(sb.daily_turnover, 2)} |"
       )
+    cc = getattr(qa, "cost_comparison", None) or {}
+    if cc:
+      ref_bps = cc.get("ref_cost_bps", 15.0)
+      lines.append("")
+      lines.append(
+        f"- **Gross vs Net Comparison (0 bps vs {ref_bps:g} bps one-way)**: "
+        f"Top Ann `{_fmt_pct(cc.get('gross_top_ann_return'))}` -> `{_fmt_pct(cc.get('net_top_ann_return'))}` "
+        f"(Sharpe `{_fmt_num(cc.get('gross_top_sharpe'), 2)}` -> `{_fmt_num(cc.get('net_top_sharpe'), 2)}`) | "
+        f"LS Ann `{_fmt_pct(cc.get('gross_ls_ann_return'))}` -> `{_fmt_pct(cc.get('net_ls_ann_return'))}` "
+        f"(Sharpe `{_fmt_num(cc.get('gross_ls_sharpe'), 2)}` -> `{_fmt_num(cc.get('net_ls_sharpe'), 2)}`)"
+      )
     lines.append("")
 
     # 3. Turnover & Autocorrelation Decay
@@ -384,12 +395,18 @@ class FactorReport:
     lines.append("## Diagnostics & Health Checks")
     mktcap_corr = diag.get("mktcap_corr")
     mktcap_str = _fmt_num(mktcap_corr, 3) if mktcap_corr is not None else "N/A"
+    exit_lim = diag.get("exit_limit_filtered_ratio")
+    exit_lim_str = (
+      f" | **Limit-Down Exit Blocked**: `{_fmt_pct(exit_lim, 2)}`"
+      if exit_lim is not None and exit_lim > 0.0
+      else ""
+    )
     lines.append(
       f"- **Coverage**: mean `{_fmt_pct(diag.get('coverage_mean'), 1)}`, "
       f"min `{_fmt_pct(diag.get('coverage_min'), 1)}` | "
       f"**Constant CS Days**: `{diag.get('constant_cs_days', 0)}` | "
       f"**Suspended**: `{_fmt_pct(diag.get('suspended_ratio'), 1)}` | "
-      f"**Limit-Up Filtered**: `{_fmt_pct(diag.get('limit_filtered_ratio'), 2)}` | "
+      f"**Limit-Up Filtered**: `{_fmt_pct(diag.get('limit_filtered_ratio'), 2)}`{exit_lim_str} | "
       f"**Log-MktCap Corr**: `{mktcap_str}`"
     )
     warnings_list = diag.get("warnings", [])

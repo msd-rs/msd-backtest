@@ -1,6 +1,7 @@
 # Copyright 2026 MSD-RS Project LiJia
 # SPDX-License-Identifier: BSD-2-Clause
 
+from collections import deque
 from pathlib import Path
 import json
 from dataclasses import dataclass
@@ -22,6 +23,119 @@ ACTION_SELL_PERCENT = 4
 ACTION_SELL_NO_HOLD = 6
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TaxLot:
+  """FIFO tax lot for A-share differential dividend income tax calculation."""
+
+  entry_ts: int
+  entry_bar: int
+  shares: float
+  pending_div_per_share: float = 0.0
+
+
+def validate_realism_params(
+  *,
+  max_participation: float | None = None,
+  open_participation_factor: float = 0.15,
+  impact_coeff: float = 0.0,
+  rebalance_ref_price: str | None = None,
+) -> None:
+  """Validate realism configuration parameters fail-fast."""
+  if max_participation is not None:
+    mp = float(max_participation)
+    if not np.isfinite(mp) or mp <= 0.0 or mp > 1.0:
+      raise ValueError(
+        f"max_participation must be in (0.0, 1.0], got {max_participation}"
+      )
+  opf = float(open_participation_factor)
+  if not np.isfinite(opf) or opf <= 0.0 or opf > 1.0:
+    raise ValueError(
+      f"open_participation_factor must be in (0.0, 1.0], got {open_participation_factor}"
+    )
+  ic = float(impact_coeff)
+  if not np.isfinite(ic) or ic < 0.0:
+    raise ValueError(
+      f"impact_coeff must be non-negative finite float, got {impact_coeff}"
+    )
+  if rebalance_ref_price is not None and rebalance_ref_price not in ("deal", "signal_close"):
+    raise ValueError(
+      f"rebalance_ref_price must be 'deal' or 'signal_close', got {rebalance_ref_price!r}"
+    )
+
+
+def apply_corp_to_lots(
+  lots: deque[TaxLot],
+  div: float,
+  trans: float,
+  actual_r: float,
+  ts_val: int,
+  bar: int,
+) -> None:
+  """Update FIFO tax lots across dividend, stock split/transfer, and rights issue."""
+  if div > 0.0 and not np.isnan(div):
+    for lot in lots:
+      lot.pending_div_per_share += div
+  if trans > 0.0 and not np.isnan(trans):
+    factor = 1.0 + trans
+    for lot in lots:
+      lot.shares *= factor
+      lot.pending_div_per_share /= factor
+  if actual_r > 0.0:
+    lots.append(TaxLot(entry_ts=int(ts_val), entry_bar=int(bar), shares=float(actual_r)))
+
+
+def consume_lots_for_sell(
+  lots: deque[TaxLot],
+  sell_shares: float,
+  sell_ts: int,
+  sell_bar: int,
+  dividend_tax: bool,
+) -> float:
+  """Consume FIFO tax lots on sell and return A-share differential dividend tax (0% / 10% / 20%)."""
+  rem = float(sell_shares)
+  div_tax = 0.0
+  while rem > 1e-9 and lots:
+    front = lots[0]
+    take = min(rem, front.shares)
+    if dividend_tax and front.pending_div_per_share > 0.0:
+      if sell_ts >= 100_000_000 and front.entry_ts >= 100_000_000:
+        held_days = max(0, int(sell_ts) - int(front.entry_ts)) / 86400.0
+      else:
+        held_days = max(0, int(sell_bar) - int(front.entry_bar)) * (365.0 / 252.0)
+      if held_days <= 30.0:
+        rate = 0.20
+      elif held_days <= 365.0:
+        rate = 0.10
+      else:
+        rate = 0.0
+      div_tax += take * front.pending_div_per_share * rate
+    front.shares -= take
+    rem -= take
+    if front.shares <= 1e-9:
+      lots.popleft()
+  return div_tax
+
+
+def compute_forfeited_rights_loss(
+  forfeited: float,
+  ref_p: float,
+  div: float,
+  trans: float,
+  r_share: float,
+  r_price: float,
+) -> float:
+  """Estimate foregone theoretical ex-rights discount value for unsubscribed paid rights."""
+  if forfeited <= 0.0:
+    return 0.0
+  if ref_p > 0.0 and not np.isnan(ref_p):
+    d = float(div) if (div > 0.0 and not np.isnan(div)) else 0.0
+    tr = float(trans) if (trans > 0.0 and not np.isnan(trans)) else 0.0
+    ex_p = (ref_p - d + r_share * r_price) / (1.0 + tr + r_share)
+  else:
+    ex_p = r_price
+  return float(forfeited * max(ex_p - r_price, 0.0))
 
 
 def _resolve_adj_factors(
@@ -629,28 +743,8 @@ class Fee:
     return self.config[-1]
 
   def to_sim_rules(self) -> list[FeeItem]:
-    """Convert fee rules for ``alpha.sim`` engines so transfer fees scale by trade value.
-
-    ``alpha.sim``'s Rust ``FeeRule`` adds ``transaction_fee_buy`` / ``transaction_fee_sell``
-    as a flat constant rather than multiplying by trade value, whereas ``tax_buy`` / ``tax_sell``
-    are multiplied by trade value. Folding proportional ``transaction_fee_*`` rates into
-    ``tax_*`` (with ``transaction_fee_* = 0.0``) guarantees exact bit-for-bit parity between
-    Python ``FeeItem`` and Rust ``Simulator`` / ``AccountBatch`` / ``PortfolioEngine``.
-    """
-    return [
-      FeeItem(
-        ts=item.ts,
-        commission_buy=item.commission_buy,
-        min_commission_buy=item.min_commission_buy,
-        tax_buy=item.tax_buy + item.transaction_fee_buy,
-        transaction_fee_buy=0.0,
-        commission_sell=item.commission_sell,
-        min_commission_sell=item.min_commission_sell,
-        tax_sell=item.tax_sell + item.transaction_fee_sell,
-        transaction_fee_sell=0.0,
-      )
-      for item in self.config
-    ]
+    """Return fee rules directly; ``alpha.sim`` multiplies ``transaction_fee_*`` by trade value."""
+    return list(self.config)
 
 
 class Record:
@@ -708,6 +802,13 @@ class Account:
     fee: Fee | None = None,
     unit: int = 100,
     slippage: float = 0.0,
+    *,
+    max_participation: float | None = None,
+    open_participation_factor: float = 0.15,
+    impact_coeff: float = 0.0,
+    clamp_exec_price: bool = False,
+    dividend_tax: bool = False,
+    price_tick: np.ndarray | None = None,
     _dates_i64: np.ndarray | None = None,
     _skip_fill: bool = False,
   ):
@@ -723,8 +824,18 @@ class Account:
       fee: Fee model (defaults to `Fee.default()`, matching CLI; pass `Fee.zero()` for zero fees).
       unit: trading unit, default is 100
       slippage: slippage of the buy and sell operations, for buy: deal_price = price * (1 + slippage), for sell: deal_price = price * (1 - slippage)
+      max_participation: Maximum fraction of bar volume allowed per order in ``(0, 1]`` (None disables cap).
+      open_participation_factor: Volume fraction proxy used for ``next_open`` call auction liquidity cap.
+      impact_coeff: Square-root market impact coefficient ``Y`` (0 disables nonlinear market impact).
+      clamp_exec_price: Round execution prices to valid tick increments and clamp within daily limit bounds.
+      dividend_tax: Enable A-share differential dividend personal income tax (20%/10%/0% via FIFO lots).
+      price_tick: Optional per-group minimum tick size array (length ``dp.groups``).
     """
-
+    validate_realism_params(
+      max_participation=max_participation,
+      open_participation_factor=open_participation_factor,
+      impact_coeff=impact_coeff,
+    )
 
     """initial cash of the account"""
     self.initial_cash = initial_cash
@@ -740,6 +851,24 @@ class Account:
     self.per_assets = 0.0
     """deducted commission and other fees"""
     self.deducted = 0.0
+    """realism execution configuration and diagnostics"""
+    self.max_participation: float | None = (
+      float(max_participation) if max_participation is not None else None
+    )
+    self.open_participation_factor: float = float(open_participation_factor)
+    self.impact_coeff: float = float(impact_coeff)
+    self.clamp_exec_price: bool = bool(clamp_exec_price)
+    self.dividend_tax: bool = bool(dividend_tax)
+    self.price_tick: np.ndarray | None = (
+      np.asarray(price_tick, dtype=np.float64) if price_tick is not None else None
+    )
+    self.dividend_tax_paid: float = 0.0
+    self.partial_fill_count: int = 0
+    self.clipped_order_value: float = 0.0
+    self.forfeited_rights_events: int = 0
+    self.forfeited_rights_shares: float = 0.0
+    self.forfeited_rights_loss: float = 0.0
+    self._lots: deque[TaxLot] = deque()
     """records of the account (materialized lazily when backed by Rust trades)"""
     self._records: list[Record] | None = []
     self._raw_trades: tuple[dict[str, np.ndarray], int, int] | None = None
@@ -839,16 +968,24 @@ class Account:
     _dates_i64: np.ndarray | None = None,
     _skip_fill: bool = False,
   ) -> "Account":
-    return Account(
+    acc = Account(
       self.cash,
       self.dp,
       group=group,
       fee=self.fee,
       unit=self.unit,
       slippage=self.slippage,
+      max_participation=self.max_participation,
+      open_participation_factor=self.open_participation_factor,
+      impact_coeff=self.impact_coeff,
+      clamp_exec_price=self.clamp_exec_price,
+      dividend_tax=self.dividend_tax,
+      price_tick=self.price_tick,
       _dates_i64=_dates_i64,
       _skip_fill=_skip_fill,
     )
+    acc.exec_mode = self.exec_mode
+    return acc
 
   @property
   def asset(self):
@@ -890,6 +1027,7 @@ class Account:
           if self.position.shares > 0:
             ratio = old_shares / self.position.shares
             self.position.raw_cost_price *= ratio
+        actual_paid_r = 0.0
         if right_share > 0 and not np.isnan(right_share):
           max_right_shares = self.position.shares * right_share
           if right_price > 0 and not np.isnan(right_price):
@@ -897,9 +1035,19 @@ class Account:
             actual_right = min(max_right_shares, float(affordable))
             self.cash -= actual_right * right_price
             right_cost = actual_right * right_price
+            actual_paid_r = actual_right
+            if actual_right + 1e-9 < max_right_shares:
+              forfeited = max(max_right_shares - actual_right, 0.0)
+              ref_p = self.position.raw_mark_price if self.position.raw_mark_price > 0 else self.position.raw_cost_price
+              self.forfeited_rights_events += 1
+              self.forfeited_rights_shares += forfeited
+              self.forfeited_rights_loss += compute_forfeited_rights_loss(
+                forfeited, ref_p, float(dividend), float(transfer_shares), float(right_share), float(right_price),
+              )
           else:
             actual_right = max_right_shares
             right_cost = 0.0
+            actual_paid_r = actual_right
           if actual_right > 0:
             old_shares = self.position.shares
             old_cost = self.position.cost_basis
@@ -919,6 +1067,14 @@ class Account:
                   self.group * self.dp.bars,
                   ts,
                 )
+        apply_corp_to_lots(
+          self._lots,
+          float(dividend),
+          float(transfer_shares),
+          actual_paid_r,
+          int(self.dates[ts]),
+          ts,
+        )
 
     op_price = operation.position.price
     is_valid_price = not np.isnan(op_price) and op_price > 0
@@ -1020,6 +1176,7 @@ class Account:
     self.cash -= position.value + fee
     self.position += position
     self.deducted += fee
+    self._lots.append(TaxLot(entry_ts=int(self.dates[ts]), entry_bar=ts, shares=float(position.shares)))
     if self.per_assets == 0:
       self.per_assets = self.asset
     return Operation.buy(position), fee
@@ -1043,12 +1200,21 @@ class Account:
 
     fee_item = self.fee.get(self.dates[ts])
     fee = fee_item.sell(position.value)
-    self.cash += position.value - fee
+    div_tax = consume_lots_for_sell(
+      self._lots,
+      float(position.shares),
+      int(self.dates[ts]),
+      ts,
+      self.dividend_tax,
+    )
+    self.dividend_tax_paid += div_tax
+    self.cash += position.value - fee - div_tax
     self.position -= position
-    self.deducted += fee
+    self.deducted += fee + div_tax
     if self.position.shares == 0:
       self.per_assets = 0.0
-    return Operation.sell(position), fee
+      self._lots.clear()
+    return Operation.sell(position), fee + div_tax
 
   @property
   def holding_ror(self) -> float:

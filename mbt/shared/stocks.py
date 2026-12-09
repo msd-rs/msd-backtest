@@ -755,6 +755,47 @@ def get_stock_name_map() -> dict[str, str]:
   return g["_STOCK_NAME_MAP"]
 
 
+def get_price_tick(objs: Sequence[str]) -> np.ndarray:
+  """Return minimum price quotation tick size per symbol (0.001 for funds/ETFs, 0.01 for stocks).
+
+  Uses MSD ``ALL_STOCKS`` metadata (``price_decimal`` / ``kind == KIND_FUND``) when
+  available, falling back deterministically to A-share ETF/fund symbol prefixes
+  (``SH5``, ``SZ15``, ``SZ16``, ``SZ18``) so synthetic or offline tests work safely.
+  """
+  n = len(objs)
+  if n == 0:
+    return np.empty(0, dtype=np.float64)
+  tick_map: dict[str, float] | None = globals().get("_PRICE_TICK_MAP")
+  if tick_map is None:
+    try:
+      _ensure_stocks_loaded()
+      df = globals()["ALL_STOCKS"].select(["obj", "kind", "price_decimal"])
+      built: dict[str, float] = {}
+      for obj, kind, pd_raw in df.iter_rows():
+        if obj is None:
+          continue
+        try:
+          dec = int(pd_raw) if pd_raw is not None else 2
+        except (TypeError, ValueError):
+          dec = 2
+        built[str(obj)] = 0.001 if (dec >= 3 or kind == KIND_FUND) else 0.01
+      globals()["_PRICE_TICK_MAP"] = built
+      tick_map = built
+    except Exception:
+      tick_map = {}
+
+  out = np.empty(n, dtype=np.float64)
+  for i, sym in enumerate(objs):
+    s = str(sym)
+    if tick_map and s in tick_map:
+      out[i] = tick_map[s]
+    elif s.startswith(("SH5", "SZ15", "SZ16", "SZ18")):
+      out[i] = 0.001
+    else:
+      out[i] = 0.01
+  return out
+
+
 def __getattr__(name: str):
   if name in _LAZY_VARS:
     _ensure_stocks_loaded()

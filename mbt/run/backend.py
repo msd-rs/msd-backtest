@@ -28,6 +28,14 @@ SYSTEM_ARGS = {
   "warmup_bars",
   "holdout",
   "exec_mode",
+  "max_participation",
+  "open_participation_factor",
+  "impact_coeff",
+  "clamp_price",
+  "clamp_exec_price",
+  "dividend_tax",
+  "strict_limit",
+  "rebalance_ref_price",
 }
 
 
@@ -156,6 +164,13 @@ class RunRequest:
     self.notify_on_trade: bool = False
     self.notify_detail: Any = None
     self.overview: str | None = None
+    self.max_participation: float | None = None
+    self.open_participation_factor: float | None = None
+    self.impact_coeff: float | None = None
+    self.clamp_exec_price: bool | None = None
+    self.dividend_tax: bool | None = None
+    self.strict_limit: bool | None = None
+    self.rebalance_ref_price: str | None = None
 
   @staticmethod
   def load_strategy(

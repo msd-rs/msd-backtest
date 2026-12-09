@@ -339,6 +339,7 @@ def _evaluate_single_factor(
     "constant_cs_days": constant_cs_days,
     "suspended_ratio": fwd_set.suspended_ratio,
     "limit_filtered_ratio": fwd_set.limit_filtered_ratio,
+    "exit_limit_filtered_ratio": fwd_set.exit_limit_filtered_ratio,
     "mktcap_corr": mktcap_corr,
     "causality_check": causality_res,
     "warnings": alerts,

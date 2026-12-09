@@ -139,10 +139,13 @@ def compute_limit_masks(
       ``raw_vwap >= limit_up - 0.005``), used by ``next_vwap``. If ``strict_vwap_limit=True``,
       any close-sealed limit bar is also marked in ``limited_vwap``.
   """
-  raw_close = np.asarray(data.get("raw_close", data["close"]), dtype=np.float64)
-  raw_open = np.asarray(data.get("raw_open", data.get("open", raw_close)), dtype=np.float64)
-  raw_high = np.asarray(data.get("raw_high", data.get("high", raw_close)), dtype=np.float64)
-  raw_low = np.asarray(data.get("raw_low", data.get("low", raw_close)), dtype=np.float64)
+  raw_close = np.asarray(data["raw_close"] if "raw_close" in data else data["close"], dtype=np.float64)
+  raw_open_src = data["raw_open"] if "raw_open" in data else data.get("open", raw_close)
+  raw_open = np.asarray(raw_open_src, dtype=np.float64)
+  raw_high_src = data["raw_high"] if "raw_high" in data else data.get("high", raw_close)
+  raw_high = np.asarray(raw_high_src, dtype=np.float64)
+  raw_low_src = data["raw_low"] if "raw_low" in data else data.get("low", raw_close)
+  raw_low = np.asarray(raw_low_src, dtype=np.float64)
   raw_vwap_raw = data.get("raw_vwap")
   raw_vwap = np.asarray(raw_vwap_raw, dtype=np.float64) if raw_vwap_raw is not None else None
 
@@ -214,3 +217,27 @@ def compute_limit_masks(
     is_vwap_lim_up = is_vwap_lim_up | is_close_up
     is_vwap_lim_down = is_vwap_lim_down | is_close_down
   data["limited_vwap"] = np.where(is_vwap_lim_up, 1, np.where(is_vwap_lim_down, -1, 0))
+  data["limit_up_price"] = np.where(valid_ref, limit_up_price, np.nan)
+  data["limit_down_price"] = np.where(valid_ref, limit_down_price, np.nan)
+
+
+def compute_daily_volatility(
+  data: dict[str, np.ndarray],
+  groups: int,
+  window: int = 20,
+) -> np.ndarray:
+  """Compute causal rolling daily return standard deviation lagged by 1 bar.
+
+  Uses continuous split-adjusted ``close`` (falling back to ``price``) and
+  replaces non-finite or non-positive values with a conservative ``0.02`` fallback.
+  """
+  close = np.asarray(data.get("close", data["price"]), dtype=np.float64)
+  g = max(1, int(groups))
+  w = max(2, int(window))
+  with al.Context(groups=g, flags=al.FLAG_SKIP_NAN):
+    prev_close = al.REF(close, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+      ret = np.where((prev_close > 0.0) & np.isfinite(close), close / prev_close - 1.0, np.nan)
+    rolling_std = al.STDDEV(ret, w)
+    lagged_std = al.REF(rolling_std, 1)
+  return np.where(np.isfinite(lagged_std) & (lagged_std > 0.0), lagged_std, 0.02).astype(np.float64)

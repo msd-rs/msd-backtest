@@ -52,7 +52,7 @@ class MsdSelectorDataProvider(SelectorDataProvider):
 
   def load_kline(self, objs: list[str], lastN: int | list[int] = 100,
                  fin_fields: list[str] = [], fin_only_year: bool = True,
-                 baseline: str | None = None) -> Panel:
+                 baseline: str | None = None, strict_limit: bool = False) -> Panel:
     """Load klines with corporate action adjustments and financial metrics.
 
     See SelectorDataProvider.load_kline for layout contract and column semantics.
@@ -177,7 +177,12 @@ SELECT * FROM stock_shares WHERE obj in ({where_}) {date_where} limit -{start[2]
     apply_price_adjustment(data, groups=len(loaded))
     limit_ratio = get_limit_ratio(loaded, repeat=bars)
     limit_ratio = adjust_limit_ratio_for_history(limit_ratio, loaded, data["ts"], bars)
-    compute_limit_masks(data, groups=len(loaded), limit_ratio=limit_ratio)
+    compute_limit_masks(
+      data,
+      groups=len(loaded),
+      limit_ratio=limit_ratio,
+      strict_vwap_limit=bool(strict_limit),
+    )
 
     full_df = pl.DataFrame(data)
 

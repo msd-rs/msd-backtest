@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass
 from typing import Callable
 import logging
@@ -20,17 +21,24 @@ from .account import (
   Fee,
   Operation,
   Position,
+  TaxLot,
+  apply_corp_to_lots,
+  compute_forfeited_rights_loss,
+  consume_lots_for_sell,
   update_adj_cost_for_paid_rights,
+  validate_realism_params,
 )
 from .data_provider import DataProvider
 from .select.panel import Panel
 from .select.selector import Selector, SelectorDataProvider
 from .shared.exec_mode import (
   DEFAULT_EXEC_MODE,
+  compute_daily_volatility,
   resolve_deal_prices,
   resolve_limited_array,
   validate_exec_mode,
 )
+from .shared.stocks import get_price_tick
 from .strategy import Context, Strategy, PortfolioStrategy
 
 
@@ -111,6 +119,14 @@ class PortfolioAccount:
     tradable_start: int = 0,
     tolerance: float = 0.0,
     benchmark: str | None = None,
+    *,
+    max_participation: float | None = None,
+    open_participation_factor: float = 0.15,
+    impact_coeff: float = 0.0,
+    clamp_exec_price: bool = False,
+    dividend_tax: bool = False,
+    rebalance_ref_price: str = "deal",
+    price_tick: np.ndarray | None = None,
   ):
     """Shared-cash multi-asset portfolio account for backtesting.
 
@@ -125,7 +141,20 @@ class PortfolioAccount:
       benchmark: Obj code of benchmark index (e.g. 'SH000300'). When provided, its
         corresponding group is marked untradable (`tradable_mask=False`) and used
         exclusively for benchmark tracking.
+      max_participation: Maximum fraction of bar volume allowed per order in ``(0, 1]`` (None disables cap).
+      open_participation_factor: Volume fraction proxy used for ``next_open`` call auction liquidity cap.
+      impact_coeff: Square-root market impact coefficient ``Y`` (0 disables nonlinear market impact).
+      clamp_exec_price: Round execution prices to valid tick increments and clamp within daily limit bounds.
+      dividend_tax: Enable A-share differential dividend personal income tax (20%/10%/0% via FIFO lots).
+      rebalance_ref_price: Pre-execution sizing valuation price: ``"deal"`` (default) or ``"signal_close"``.
+      price_tick: Optional per-group minimum tick size array (length ``dp.groups``).
     """
+    validate_realism_params(
+      max_participation=max_participation,
+      open_participation_factor=open_participation_factor,
+      impact_coeff=impact_coeff,
+      rebalance_ref_price=rebalance_ref_price,
+    )
     self.initial_cash = float(initial_cash)
     self._cash = float(initial_cash)
     self.dp = dp
@@ -133,7 +162,24 @@ class PortfolioAccount:
     self.unit = unit
     self.slippage = slippage
     self.tolerance = float(tolerance)
+    self.max_participation: float | None = (
+      float(max_participation) if max_participation is not None else None
+    )
+    self.open_participation_factor: float = float(open_participation_factor)
+    self.impact_coeff: float = float(impact_coeff)
+    self.clamp_exec_price: bool = bool(clamp_exec_price)
+    self.dividend_tax: bool = bool(dividend_tax)
+    self.rebalance_ref_price: str = str(rebalance_ref_price)
+    self.price_tick: np.ndarray | None = (
+      np.asarray(price_tick, dtype=np.float64) if price_tick is not None else None
+    )
     self._deducted = 0.0
+    self._dividend_tax_paid = 0.0
+    self._partial_fill_count = 0
+    self._clipped_order_value = 0.0
+    self._forfeited_rights_events = 0
+    self._forfeited_rights_shares = 0.0
+    self._forfeited_rights_loss = 0.0
     self._records: list[PortfolioRecord] | None = []
     self._trades_raw: dict[str, np.ndarray] | None = None
     self._engine: PortfolioEngine | None = None
@@ -143,6 +189,7 @@ class PortfolioAccount:
     self.groups = dp.groups
     self.bars = dp.bars
     self._positions = [Position.zero() for _ in range(self.groups)]
+    self._lots: list[deque[TaxLot]] = [deque() for _ in range(self.groups)]
     self._held_groups: set[int] = set()
     self.entry_bars = np.full(self.groups, -1, dtype=np.int64)
     self._obj_to_group: dict[str, int] = (
@@ -204,6 +251,30 @@ class PortfolioAccount:
   @deducted.setter
   def deducted(self, val: float):
     self._deducted = float(val)
+
+  @property
+  def dividend_tax_paid(self) -> float:
+    return float(self._engine.dividend_tax_paid) if self._engine is not None else self._dividend_tax_paid
+
+  @property
+  def partial_fill_count(self) -> int:
+    return int(self._engine.partial_fill_count) if self._engine is not None else self._partial_fill_count
+
+  @property
+  def clipped_order_value(self) -> float:
+    return float(self._engine.clipped_order_value) if self._engine is not None else self._clipped_order_value
+
+  @property
+  def forfeited_rights_events(self) -> int:
+    return int(self._engine.forfeited_rights_events) if self._engine is not None else self._forfeited_rights_events
+
+  @property
+  def forfeited_rights_shares(self) -> float:
+    return float(self._engine.forfeited_rights_shares) if self._engine is not None else self._forfeited_rights_shares
+
+  @property
+  def forfeited_rights_loss(self) -> float:
+    return float(self._engine.forfeited_rights_loss) if self._engine is not None else self._forfeited_rights_loss
 
   @property
   def dividends(self) -> np.ndarray:
@@ -287,6 +358,12 @@ class PortfolioAccount:
       return
     self._cash = eng.cash
     self._deducted = eng.deducted
+    self._dividend_tax_paid = float(eng.dividend_tax_paid)
+    self._partial_fill_count = int(eng.partial_fill_count)
+    self._clipped_order_value = float(eng.clipped_order_value)
+    self._forfeited_rights_events = int(eng.forfeited_rights_events)
+    self._forfeited_rights_shares = float(eng.forfeited_rights_shares)
+    self._forfeited_rights_loss = float(eng.forfeited_rights_loss)
     self.entry_bars = eng.entry_bars()
     sh_arr = eng.shares()
     rc_arr = eng.raw_cost_price()
@@ -563,6 +640,7 @@ class PortfolioAccount:
         if pos.shares > 0:
           ratio = old_shares / pos.shares
           pos.raw_cost_price *= ratio
+      actual_paid_r = 0.0
       if r_share > 0 and not np.isnan(r_share):
         max_r = pos.shares * r_share
         if r_price > 0 and not np.isnan(r_price):
@@ -570,9 +648,19 @@ class PortfolioAccount:
           actual_r = min(max_r, float(affordable))
           self.cash -= actual_r * r_price
           right_cost = actual_r * r_price
+          actual_paid_r = actual_r
+          if actual_r + 1e-9 < max_r:
+            forfeited = max(max_r - actual_r, 0.0)
+            ref_p = pos.raw_mark_price if pos.raw_mark_price > 0 else pos.raw_cost_price
+            self._forfeited_rights_events += 1
+            self._forfeited_rights_shares += forfeited
+            self._forfeited_rights_loss += compute_forfeited_rights_loss(
+              forfeited, ref_p, float(div), float(trans), float(r_share), float(r_price),
+            )
         else:
           actual_r = max_r
           right_cost = 0.0
+          actual_paid_r = actual_r
         if actual_r > 0:
           old_shares = pos.shares
           old_cost = pos.cost_basis
@@ -592,6 +680,15 @@ class PortfolioAccount:
                 g * self.bars,
                 ts,
               )
+      ts_val = int(self.dates[ts]) if (len(self.dates) > 0 and ts < len(self.dates)) else ts
+      apply_corp_to_lots(
+        self._lots[g],
+        float(div),
+        float(trans),
+        actual_paid_r,
+        ts_val,
+        ts,
+      )
 
   def _sell_group(self, g: int, ts: int, shares_to_sell: float, deal_price: float):
     pos = self.positions[g]
@@ -604,18 +701,27 @@ class PortfolioAccount:
     sell_pos = Position(actual_shares, exec_price)
     fee_item = self.fee.get(self.dates[ts])
     fee = fee_item.sell(sell_pos.value)
-    self.cash += sell_pos.value - fee
+    ts_val = int(self.dates[ts]) if (len(self.dates) > 0 and ts < len(self.dates)) else ts
+    div_tax = consume_lots_for_sell(
+      self._lots[g],
+      actual_shares,
+      ts_val,
+      ts,
+      self.dividend_tax,
+    )
+    self._dividend_tax_paid += div_tax
+    self.cash += sell_pos.value - fee - div_tax
     self._positions[g] = pos - sell_pos
     if self._positions[g].shares <= 0:
       self.entry_bars[g] = -1
       self._held_groups.discard(g)
-    self.deducted += fee
+      self._lots[g].clear()
+    self.deducted += fee + div_tax
     j = g * self.bars + ts
     self.actions[j] = ACTION_SELL
     self.action_shares[j] = actual_shares
 
     obj = self.dp.objs[g] if (hasattr(self.dp, "objs") and g < len(self.dp.objs)) else str(g)
-    ts_val = int(self.dates[ts]) if (len(self.dates) > 0 and ts < len(self.dates)) else ts
     self.records.append(
       PortfolioRecord(
         bar=ts,
@@ -627,7 +733,7 @@ class PortfolioAccount:
         deal_price=float(deal_price),
         exec_price=float(exec_price),
         amount=float(sell_pos.value),
-        fee=float(fee),
+        fee=float(fee + div_tax),
         cash=float(self.cash),
         pos_shares=float(self._positions[g].shares),
       )
@@ -665,12 +771,13 @@ class PortfolioAccount:
     self._positions[g] = self._positions[g] + buy_pos
     self._held_groups.add(g)
     self.deducted += fee
+    ts_val = int(self.dates[ts]) if (len(self.dates) > 0 and ts < len(self.dates)) else ts
+    self._lots[g].append(TaxLot(entry_ts=ts_val, entry_bar=ts, shares=float(buy_pos.shares)))
     j = g * self.bars + ts
     self.actions[j] = ACTION_BUY
     self.action_shares[j] = buy_pos.shares
 
     obj = self.dp.objs[g] if (hasattr(self.dp, "objs") and g < len(self.dp.objs)) else str(g)
-    ts_val = int(self.dates[ts]) if (len(self.dates) > 0 and ts < len(self.dates)) else ts
     self.records.append(
       PortfolioRecord(
         bar=ts,
@@ -811,6 +918,7 @@ class PortfolioAccount:
     limited: np.ndarray | None = None,
     tolerance: float | None = None,
     universe: set[str] | None = None,
+    ref_prices: np.ndarray | None = None,
   ):
     """Execute a single rebalancing step to align current holdings with target_weights.
 
@@ -830,13 +938,27 @@ class PortfolioAccount:
     if w_sum > 1.0:
       weights = weights / w_sum
 
-    # Update current valuation with deal_prices where valid before computing targets
+    if ref_prices is None and self.rebalance_ref_price == "signal_close" and ts > 0 and hasattr(self.dp, "data") and "price" in self.dp.data:
+      sig_i = ts - 1
+      raw_p = self.dp.data["price"]
+      ref_prices = raw_p[np.arange(self.groups) * self.bars + sig_i]
+
+    def _val_price(g_idx: int | np.integer, fallback_dp: float) -> float:
+      gi = int(g_idx)
+      if ref_prices is not None and self.rebalance_ref_price == "signal_close":
+        rp_v = float(ref_prices[gi])
+        if not np.isnan(rp_v) and rp_v > 0:
+          return rp_v
+      return float(fallback_dp)
+
+    # Update current valuation with sizing reference prices where valid before computing targets
     for g in self._held_groups:
       if not self.tradable_mask[g]:
         continue
       dp_g = deal_prices[g]
-      if not np.isnan(dp_g) and dp_g > 0 and self.positions[g].shares > 0:
-        self.positions[g].raw_mark_price = float(dp_g)
+      vp_g = _val_price(g, dp_g)
+      if not np.isnan(vp_g) and vp_g > 0 and self.positions[g].shares > 0:
+        self.positions[g].raw_mark_price = float(vp_g)
 
     total_equity = self.asset
     target_values = total_equity * weights
@@ -846,9 +968,10 @@ class PortfolioAccount:
       for g in np.flatnonzero(self.tradable_mask & (weights > 0.0)):
         tgt_w = weights[g]
         dp_g = deal_prices[g]
-        if np.isnan(dp_g) or dp_g <= 0:
+        vp_g = _val_price(g, dp_g)
+        if np.isnan(vp_g) or vp_g <= 0:
           continue
-        curr_val = self.positions[g].shares * dp_g
+        curr_val = self.positions[g].shares * vp_g
         curr_w = curr_val / total_equity
         if abs(tgt_w - curr_w) <= tol:
           target_values[g] = curr_val
@@ -863,13 +986,15 @@ class PortfolioAccount:
       dp_g = deal_prices[g]
       if np.isnan(dp_g) or dp_g <= 0:
         continue
-      curr_val = self.positions[g].shares * dp_g
+      vp_g = _val_price(g, dp_g)
+      sizing_p = vp_g if (not np.isnan(vp_g) and vp_g > 0) else dp_g
+      curr_val = self.positions[g].shares * sizing_p
       tgt_val = target_values[g]
       if tgt_val == 0.0 and self.positions[g].shares > 0:
         self._sell_group(g, ts, self.positions[g].shares, dp_g)
       elif curr_val > tgt_val:
         excess_val = curr_val - tgt_val
-        shares_to_sell = int(excess_val / dp_g)
+        shares_to_sell = int(excess_val / sizing_p)
         shares_to_sell = shares_to_sell - (shares_to_sell % self.unit)
         if shares_to_sell > 0:
           self._sell_group(g, ts, float(shares_to_sell), dp_g)
@@ -885,7 +1010,9 @@ class PortfolioAccount:
       dp_g = deal_prices[g]
       if np.isnan(dp_g) or dp_g <= 0:
         continue
-      curr_val = self.positions[g].shares * dp_g
+      vp_g = _val_price(g, dp_g)
+      sizing_p = vp_g if (not np.isnan(vp_g) and vp_g > 0) else dp_g
+      curr_val = self.positions[g].shares * sizing_p
       tgt_val = target_values[g]
       if tgt_val > curr_val:
         buy_deficits.append((g, tgt_val - curr_val, dp_g))
@@ -1429,6 +1556,38 @@ class PortfolioRunner:
       if "right_price" in dp.data
       else None
     )
+    vol_all = (
+      np.ascontiguousarray(dp.all("volume"), dtype=np.float64)
+      if "volume" in dp.data
+      else None
+    )
+    amt_all = (
+      np.ascontiguousarray(dp.all("amount"), dtype=np.float64)
+      if "amount" in dp.data
+      else None
+    )
+    if "volatility" in dp.data:
+      sigma_all = np.ascontiguousarray(dp.all("volatility"), dtype=np.float64)
+    elif acc.impact_coeff > 0.0:
+      sigma_all = np.ascontiguousarray(compute_daily_volatility(dp.data, dp.groups), dtype=np.float64)
+    else:
+      sigma_all = None
+    lim_up_all = (
+      np.ascontiguousarray(dp.all("limit_up_price"), dtype=np.float64)
+      if "limit_up_price" in dp.data
+      else None
+    )
+    lim_dn_all = (
+      np.ascontiguousarray(dp.all("limit_down_price"), dtype=np.float64)
+      if "limit_down_price" in dp.data
+      else None
+    )
+    if acc.price_tick is not None:
+      tick_arr = np.ascontiguousarray(acc.price_tick, dtype=np.float64)
+    elif acc.clamp_exec_price:
+      tick_arr = np.ascontiguousarray(get_price_tick(dp.objs), dtype=np.float64)
+    else:
+      tick_arr = None
 
     engine = PortfolioEngine(
       dp.groups,
@@ -1442,6 +1601,14 @@ class PortfolioRunner:
       dividend=div_all,
       transfer_shares=trans_all,
       right_shares=rs_all,
+      exec_mode=self.exec_mode,
+      max_participation=acc.max_participation,
+      open_participation_factor=acc.open_participation_factor,
+      impact_coeff=acc.impact_coeff,
+      clamp_exec_price=acc.clamp_exec_price,
+      dividend_tax=acc.dividend_tax,
+      rebalance_use_signal_price=(acc.rebalance_ref_price == "signal_close"),
+      price_tick=tick_arr,
     )
     acc._engine = engine
     offsets = self.ctx._group_offsets
@@ -1477,6 +1644,7 @@ class PortfolioRunner:
             rp_all,
             raw_prices=prices,
             fw_prices=fw_prices_all,
+            ts_val=ts_list[i] if i < len(ts_list) else i,
           )
 
           sig_i = i - 1
@@ -1509,6 +1677,11 @@ class PortfolioRunner:
             universe_mask=sig_universe_mask,
             raw_prices_all=prices,
             fw_prices_all=fw_prices_all,
+            volume_all=vol_all,
+            amount_all=amt_all,
+            volatility_all=sigma_all,
+            limit_up_all=lim_up_all,
+            limit_down_all=lim_dn_all,
           )
           self.ctx._rors_bar = -1
           self.ctx._shares_bar = -1

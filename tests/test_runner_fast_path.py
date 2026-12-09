@@ -130,6 +130,7 @@ def test_scale_5000x2000_fast_path_and_portfolio():
       "ts": ts,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": dividend,
       "transfer_shares": transfer_shares,
       "right_shares": right_shares,
@@ -162,6 +163,7 @@ def test_scale_5000x2000_fast_path_and_portfolio():
       "ts": np.tile(np.arange(p_bars, dtype=np.int64) * 86400, groups),
       "close": prices[:p_total],
       "price": prices[:p_total],
+      "raw_vwap": prices[:p_total],
       "dividend": dividend[:p_total],
       "transfer_shares": transfer_shares[:p_total],
       "right_shares": right_shares[:p_total],
@@ -187,12 +189,12 @@ def test_scale_5000x2000_fast_path_and_portfolio():
 
 def test_account_batch_execute_holding_ror_and_position_apis():
   # Verify AccountBatch-backed RunnerContext.position(), holding_ror(), holding_days()
-  # handle 10-for-10 split and cash dividend accurately during bar-by-bar execute()
-  ts = np.arange(5, dtype=np.int64) * 86400
-  price = np.array([10.0, 10.0, 5.0, 5.5, 6.0])
-  dividend = np.array([0.0, 0.0, 0.5, 0.0, 0.0])
-  transfer_shares = np.array([0.0, 0.0, 1.0, 0.0, 0.0])
-  zeros = np.zeros(5, dtype=np.float64)
+  # handle 10-for-10 split and cash dividend accurately during bar-by-bar execute() under next_vwap
+  ts = np.arange(7, dtype=np.int64) * 86400
+  price = np.array([10.0, 10.0, 10.0, 5.0, 5.5, 6.0, 6.0])
+  dividend = np.array([0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0])
+  transfer_shares = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+  zeros = np.zeros(7, dtype=np.float64)
 
   dp = DataProvider(
     {
@@ -200,6 +202,7 @@ def test_account_batch_execute_holding_ror_and_position_apis():
       "open": price,
       "close": price,
       "price": price,
+      "raw_vwap": price,
       "dividend": dividend,
       "transfer_shares": transfer_shares,
       "right_shares": zeros,
@@ -215,7 +218,7 @@ def test_account_batch_execute_holding_ror_and_position_apis():
     def execute(self, ctx: Context):
       if ctx.bar == 1:
         ctx.buy(0, 1.0)
-      else:
+      elif ctx.bar >= 3:
         pos = ctx.position(0)
         rors.append((ctx.bar, ctx.holding_ror(0), pos.shares))
         hdays.append((ctx.bar, ctx.holding_days(0)))
@@ -227,13 +230,13 @@ def test_account_batch_execute_holding_ror_and_position_apis():
   runner = Runner(acc)
   runner.run(InspectPositionStrat())
 
-  # Bought 1000@10.0 on bar 1.
-  # Before bar 2 step, holding_days == 1; after bar 2 step (split 1->2, div=0.5),
-  # before bar 3 step: 2000 shares @ 5.0 + 500 div = 10500 vs 10000 cost -> +5% at bar 3 price 5.5 -> (2000*5.5+500-10000)/10000 = +15%
-  # Before bar 4 step: price 6.0 -> (2000*6.0+500-10000)/10000 = +25% >= 0.2 -> sells all!
+  # Signal bar 1 -> bought 1000@10.0 on bar 2.
+  # Before bar 3 execute: split 1->2 + div=0.5 applied; holding_days == 1, ror == +5%
+  # Before bar 4 execute: price 5.5 -> +15%, holding_days == 2
+  # Before bar 5 execute: price 6.0 -> +25% >= 0.2 -> sells at bar 6 @ 6.0!
   assert runner.ctx.accounts[0].position.shares == 0.0
   assert np.isclose(runner.ctx.accounts[0].cash, 12_500.0)
-  assert hdays == [(2, 1), (3, 2), (4, 3)]
+  assert hdays[:3] == [(3, 1), (4, 2), (5, 3)]
   assert np.isclose(rors[1][1], 0.15)
   assert np.isclose(rors[2][1], 0.25)
 
@@ -267,6 +270,7 @@ def test_double_avg_fast_matches_double_avg():
         "low": close.copy(),
         "close": close.copy(),
         "price": close.copy(),
+        "raw_vwap": close.copy(),
         "dividend": div.copy(),
         "transfer_shares": zeros.copy(),
         "right_shares": zeros.copy(),
@@ -324,6 +328,7 @@ def test_vectorized_build_report_matches_single_report_and_csv_output(tmp_path):
       "low": close,
       "close": close,
       "price": close,
+      "raw_vwap": close,
       "bw_price": close,
       "fw_price": close,
       "dividend": zeros,
@@ -381,6 +386,7 @@ def test_scale_5227x1455_report_and_csv(tmp_path):
       "ts": ts,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "bw_price": prices,
       "fw_price": prices,
       "dividend": zeros,

@@ -386,7 +386,7 @@ def test_overview_pdf_and_share_pdf_integration(tmp_path: Path):
     cash=1000000.0,
     benchmark="SH000300",
     kv_kwargs={"short": 5, "long": 20},
-    exec_mode="close",
+    exec_mode="next_vwap",
     warmup_bars=10,
     holdout="2024-07-01",
     fin_fields=["f003"],

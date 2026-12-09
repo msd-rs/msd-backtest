@@ -221,6 +221,7 @@ def test_fee_zero_and_account_defaults_match_cli():
       "open": np.array([10.0, 10.0, 10.0]),
       "close": np.array([10.0, 10.0, 10.0]),
       "price": np.array([10.0, 10.0, 10.0]),
+      "raw_vwap": np.array([10.0, 10.0, 10.0]),
       "dividend": np.zeros(3),
       "transfer_shares": np.zeros(3),
       "right_shares": np.zeros(3),

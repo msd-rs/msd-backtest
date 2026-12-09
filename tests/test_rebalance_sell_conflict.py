@@ -14,6 +14,7 @@ def test_rebalance_and_sell_conflict_prioritizes_sell():
       "open": np.ones(10),
       "close": np.ones(10),
       "price": np.ones(10),
+      "raw_vwap": np.ones(10),
       "ts": np.tile(
         np.array(
           [
@@ -46,12 +47,12 @@ def test_rebalance_and_sell_conflict_prioritizes_sell():
   runner = PortfolioRunner(acc)
   runner.run(ConflictStrategy())
 
-  # Bar 1: bought SH600000
-  # Bar 2: SH600000 was sold via ctx.sell(percent=1.0) and target weight for SH600000 was zeroed out.
-  # SZ000001 was bought with the target weight of 0.5
+  # Bar 1 signal -> bought SH600000 at bar 2
+  # Bar 2 signal -> SH600000 sold at bar 3 via ctx.sell(percent=1.0) and target weight zeroed out;
+  # SZ000001 bought with target weight of 0.5 at bar 3.
   assert acc.positions[0].shares == 0.0  # SH600000 sold out!
   assert acc.positions[1].shares > 0.0   # SZ000001 bought!
   # Verify records contain the sell
-  sell_records = [r for r in acc.records if r.bar == 2 and r.action == "SELL"]
+  sell_records = [r for r in acc.records if r.bar == 3 and r.action == "SELL"]
   assert len(sell_records) == 1
   assert sell_records[0].group == 0

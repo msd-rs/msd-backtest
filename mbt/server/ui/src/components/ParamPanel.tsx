@@ -470,7 +470,7 @@ export function ParamPanel({
                     onChange={(e) => setField("exec_mode", e.target.value)}
                   >
                     <option value="">默认 ({defaults.exec_mode})</option>
-                    <option value="close">close</option>
+                    <option value="next_vwap">next_vwap</option>
                     <option value="next_open">next_open</option>
                   </SelectNative>
                 </div>
@@ -526,9 +526,9 @@ export function ParamPanel({
                     onChange={(e) => setField("factor_entry", e.target.value)}
                   >
                     <option value="">默认 ({defaults.factor_entry})</option>
+                    <option value="next_vwap">next_vwap</option>
                     <option value="next_open">next_open</option>
                     <option value="open_close">open_close</option>
-                    <option value="close">close</option>
                   </SelectNative>
                 </div>
                 <div className="space-y-1">

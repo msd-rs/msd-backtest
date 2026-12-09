@@ -12,8 +12,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-VALID_EXEC_MODES = ("close", "next_open")
-VALID_FACTOR_ENTRIES = ("next_open", "open_close", "close")
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE, VALID_EXEC_MODES, validate_exec_mode
+from mbt.factor.returns import DEFAULT_ENTRY_MODE, VALID_ENTRY_MODES
+
+VALID_FACTOR_ENTRIES = VALID_ENTRY_MODES
 VALID_WINSORIZE = ("none", "mad", "sigma", "percentile")
 VALID_STANDARDIZE = ("none", "zscore", "rank")
 VALID_COMBINE = ("none", "equal_zscore", "equal_rank")
@@ -122,7 +124,7 @@ class SystemDefaults:
   fee: str = dataclasses.field(
     default_factory=lambda: os.environ.get("MSD_BT_FEE", "")
   )
-  exec_mode: str = "close"
+  exec_mode: str = DEFAULT_EXEC_MODE
   warmup_bars: int = 0
   holdout: str = ""
   fin_fields: str = ""
@@ -133,7 +135,7 @@ class SystemDefaults:
   factor_periods: str = "1,5,10,20"
   factor_primary_period: int | None = None
   factor_quantiles: int = 5
-  factor_entry: str = "next_open"
+  factor_entry: str = DEFAULT_ENTRY_MODE
   factor_exclude_limit: bool = True
   factor_min_listed_days: int = 0
   factor_winsorize: str = "none"
@@ -152,13 +154,16 @@ class SystemDefaults:
   def from_dict(cls, data: dict[str, Any]) -> "SystemDefaults":
     """Deserialize and validate system defaults dictionary."""
     base = cls()
-    exec_mode = str(data.get("exec_mode", base.exec_mode) or "close").strip()
-    if exec_mode not in VALID_EXEC_MODES:
-      raise ValueError(
-        f"Invalid exec_mode '{exec_mode}'. Expected one of {VALID_EXEC_MODES}."
-      )
+    exec_mode = validate_exec_mode(
+      str(data.get("exec_mode", base.exec_mode) or DEFAULT_EXEC_MODE).strip()
+    )
 
-    factor_entry = str(data.get("factor_entry", base.factor_entry) or "next_open").strip()
+    factor_entry = str(data.get("factor_entry", base.factor_entry) or DEFAULT_ENTRY_MODE).strip()
+    if factor_entry == "close":
+      raise ValueError(
+        "factor_entry='close' has been removed to prevent same-bar lookahead and bid-ask bounce bias; "
+        "use 'next_vwap' (default), 'next_open', or 'open_close'."
+      )
     if factor_entry not in VALID_FACTOR_ENTRIES:
       raise ValueError(
         f"Invalid factor_entry '{factor_entry}'. Expected one of {VALID_FACTOR_ENTRIES}."

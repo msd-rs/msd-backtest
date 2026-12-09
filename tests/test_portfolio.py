@@ -14,53 +14,11 @@ from mbt import (
 
 
 def test_portfolio_shared_cash_rebalance():
-  # 2 stocks, 4 bars:
-  # Stock A: 10 -> 20 -> 20 -> 20 (doubles at bar 1)
-  # Stock B: 10 -> 10 -> 10 -> 30 (triples at bar 3)
-  prices_a = np.array([10.0, 20.0, 20.0, 20.0])
-  prices_b = np.array([10.0, 10.0, 10.0, 30.0])
-  prices = np.concatenate([prices_a, prices_b])
-
-  dp = DataProvider(
-    {
-      "ts": np.tile(np.arange(4), 2),
-      "open": prices,
-      "close": prices,
-      "price": prices,
-      "dividend": np.zeros(8),
-      "transfer_shares": np.zeros(8),
-      "right_shares": np.zeros(8),
-      "right_price": np.zeros(8),
-    },
-    objs=["SH600000", "SZ000001"],
-  )
-
-  class RotateStrategy(Strategy):
-    def execute(self, ctx: PortfolioContext):  # type: ignore[override]
-      if ctx.dp.i == 1:
-        # Bar 1: allocate 100% to Stock A (@ 20.0 -> 500 shares = 10000)
-        ctx.rebalance(np.array([1.0, 0.0]))
-      elif ctx.dp.i == 2:
-        # Bar 2: rotate 100% from Stock A (@ 20.0) into Stock B (@ 10.0 -> 1000 shares = 10000)
-        ctx.rebalance(np.array([0.0, 1.0]))
-
-  acc = PortfolioAccount(10000.0, dp, fee=Fee.zero())
-  runner = PortfolioRunner(acc)
-  runner.run(RotateStrategy())
-
-  # At bar 2 after rotation: Stock A sold (0 shares), Stock B bought (1000 shares @ 10.0)
-  assert acc.positions[0].shares == 0.0
-  assert acc.positions[1].shares == 1000.0
-  # At bar 3: Stock B rises to 30.0 -> portfolio asset = 30000.0, ror = 2.0 (200%)
-  assert np.isclose(acc.portfolio_assets[3], 30000.0)
-  assert np.isclose(acc.portfolio_ror[3], 2.0)
-
-
-def test_selector_strategy_integration():
-  # 2 stocks, 5 bars:
-  # Stock A rises first then stays flat; Stock B surges on bar 2+
-  prices_a = np.array([10.0, 12.0, 12.0, 12.0, 12.0])
-  prices_b = np.array([10.0, 10.0, 15.0, 20.0, 25.0])
+  # 2 stocks, 5 bars (under default next_vwap lag=1):
+  # Stock A: 10 -> 10 -> 20 -> 20 -> 20 (doubles by bar 2/3)
+  # Stock B: 10 -> 10 -> 10 -> 10 -> 30 (triples at bar 4)
+  prices_a = np.array([10.0, 10.0, 20.0, 20.0, 20.0])
+  prices_b = np.array([10.0, 10.0, 10.0, 10.0, 30.0])
   prices = np.concatenate([prices_a, prices_b])
 
   dp = DataProvider(
@@ -69,10 +27,55 @@ def test_selector_strategy_integration():
       "open": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": np.zeros(10),
       "transfer_shares": np.zeros(10),
       "right_shares": np.zeros(10),
       "right_price": np.zeros(10),
+    },
+    objs=["SH600000", "SZ000001"],
+  )
+
+  class RotateStrategy(Strategy):
+    def execute(self, ctx: PortfolioContext):  # type: ignore[override]
+      if ctx.dp.i == 1:
+        # Bar 1 signal -> fills at bar 2 Stock A (@ 20.0 -> 500 shares = 10000)
+        ctx.rebalance(np.array([1.0, 0.0]))
+      elif ctx.dp.i == 2:
+        # Bar 2 signal -> fills at bar 3: sell Stock A (@ 20.0), buy Stock B (@ 10.0 -> 1000 shares)
+        ctx.rebalance(np.array([0.0, 1.0]))
+
+  acc = PortfolioAccount(10000.0, dp, fee=Fee.zero())
+  runner = PortfolioRunner(acc)
+  runner.run(RotateStrategy())
+
+  # At bar 3 after rotation: Stock A sold (0 shares), Stock B bought (1000 shares @ 10.0)
+  assert acc.positions[0].shares == 0.0
+  assert acc.positions[1].shares == 1000.0
+  # At bar 4: Stock B rises to 30.0 -> portfolio asset = 30000.0, ror = 2.0 (200%)
+  assert np.isclose(acc.portfolio_assets[4], 30000.0)
+  assert np.isclose(acc.portfolio_ror[4], 2.0)
+
+
+def test_selector_strategy_integration():
+  # 2 stocks, 6 bars (under default next_vwap lag=1):
+  # Bar 1: SH600000 leads (12/10) -> fills bar 2 @ 12.0
+  # Bar 2: SZ000001 leads (15/10) -> fills bar 3 @ 15.0
+  prices_a = np.array([10.0, 12.0, 12.0, 12.0, 12.0, 12.0])
+  prices_b = np.array([10.0, 10.0, 12.0, 15.0, 20.0, 25.0])
+  prices = np.concatenate([prices_a, prices_b])
+
+  dp = DataProvider(
+    {
+      "ts": np.tile(np.arange(6), 2),
+      "open": prices,
+      "close": prices,
+      "price": prices,
+      "raw_vwap": prices,
+      "dividend": np.zeros(12),
+      "transfer_shares": np.zeros(12),
+      "right_shares": np.zeros(12),
+      "right_price": np.zeros(12),
     },
     objs=["SH600000", "SZ000001"],
   )
@@ -91,12 +94,10 @@ def test_selector_strategy_integration():
   strat = SelectorStrategy(MomentumTop1Selector(), rebalance_period=1, min_bars=1, max_holdings=1)
   runner.run(strat)
 
-  # Bar 1: SH600000 had higher return (12/10 vs 10/10), buys SH600000 (1000 shares @ 12.0 = 12000)
-  # Bar 2: SZ000001 had higher return (15/10 vs 12/12), rotates into SZ000001 (800 shares @ 15.0 = 12000)
-  # Bar 4: SZ000001 reaches 25.0 -> 800 * 25.0 = 20000.0
+  # Bar 5: SZ000001 reaches 25.0 -> 800 * 25.0 = 20000.0
   assert acc.positions[0].shares == 0.0
   assert acc.positions[1].shares == 800.0
-  assert np.isclose(acc.portfolio_assets[4], 20000.0)
+  assert np.isclose(acc.portfolio_assets[5], 20000.0)
 
 
 def test_portfolio_strategy_cli_and_report(tmp_path, monkeypatch):
@@ -140,23 +141,24 @@ class MyPortfolioStrategy(mbt.PortfolioStrategy):
   assert req.objs == ["SH000300", "SH600000", "SZ000001"]
 
   # Run portfolio strategy with tradable_start=1 (group 0 is benchmark SH000300)
-  prices_bench = np.array([100.0, 101.0, 102.0, 103.0])
-  prices_a = np.array([10.0, 10.0, 12.0, 15.0])
-  prices_b = np.array([20.0, 20.0, 22.0, 24.0])
+  prices_bench = np.array([100.0, 101.0, 102.0, 103.0, 104.0])
+  prices_a = np.array([10.0, 10.0, 10.0, 12.0, 15.0])
+  prices_b = np.array([20.0, 20.0, 20.0, 22.0, 24.0])
   prices = np.concatenate([prices_bench, prices_a, prices_b])
 
   dp = DataProvider(
     {
-      "ts": np.tile(np.arange(4), 3),
+      "ts": np.tile(np.arange(5), 3),
       "open": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "bw_price": prices,
       "fw_price": prices,
-      "dividend": np.zeros(12),
-      "transfer_shares": np.zeros(12),
-      "right_shares": np.zeros(12),
-      "right_price": np.zeros(12),
+      "dividend": np.zeros(15),
+      "transfer_shares": np.zeros(15),
+      "right_shares": np.zeros(15),
+      "right_price": np.zeros(15),
     },
     objs=["SH000300", "SH600000", "SZ000001"],
   )
@@ -176,20 +178,21 @@ class MyPortfolioStrategy(mbt.PortfolioStrategy):
 
 
 def test_portfolio_records_and_trades_df():
-  prices_a = np.array([10.0, 20.0, 20.0, 20.0])
-  prices_b = np.array([10.0, 10.0, 10.0, 30.0])
+  prices_a = np.array([10.0, 10.0, 20.0, 20.0, 20.0])
+  prices_b = np.array([10.0, 10.0, 10.0, 10.0, 30.0])
   prices = np.concatenate([prices_a, prices_b])
 
   dp = DataProvider(
     {
-      "ts": np.tile(np.arange(4), 2),
+      "ts": np.tile(np.arange(5), 2),
       "open": prices,
       "close": prices,
       "price": prices,
-      "dividend": np.zeros(8),
-      "transfer_shares": np.zeros(8),
-      "right_shares": np.zeros(8),
-      "right_price": np.zeros(8),
+      "raw_vwap": prices,
+      "dividend": np.zeros(10),
+      "transfer_shares": np.zeros(10),
+      "right_shares": np.zeros(10),
+      "right_price": np.zeros(10),
     },
     objs=["SH600000", "SZ000001"],
   )
@@ -214,10 +217,10 @@ def test_portfolio_records_and_trades_df():
 
   assert len(acc.records) == 3
 
-  # Trade 1: Buy SH600000 at bar 1
+  # Trade 1: Buy SH600000 at bar 2
   r0 = acc.records[0]
   assert isinstance(r0, PortfolioRecord)
-  assert r0.bar == 1
+  assert r0.bar == 2
   assert r0.obj == "SH600000"
   assert r0.action == "BUY"
   assert r0.shares == 500.0
@@ -225,18 +228,18 @@ def test_portfolio_records_and_trades_df():
   assert r0.amount == 10000.0
   assert r0["obj"] == "SH600000"
 
-  # Trade 2: Sell SH600000 at bar 2
+  # Trade 2: Sell SH600000 at bar 3
   r1 = acc.records[1]
-  assert r1.bar == 2
+  assert r1.bar == 3
   assert r1.obj == "SH600000"
   assert r1.action == "SELL"
   assert r1.shares == 500.0
   assert r1.deal_price == 20.0
   assert r1.amount == 10000.0
 
-  # Trade 3: Buy SZ000001 at bar 2
+  # Trade 3: Buy SZ000001 at bar 3
   r2 = acc.records[2]
-  assert r2.bar == 2
+  assert r2.bar == 3
   assert r2.obj == "SZ000001"
   assert r2.action == "BUY"
   assert r2.shares == 1000.0
@@ -255,21 +258,22 @@ def test_portfolio_records_and_trades_df():
 
 
 def test_portfolio_dynamic_universe_and_runoff_mode():
-  prices_a = np.array([10.0, 10.0, 12.0, 14.0])
-  prices_b = np.array([20.0, 20.0, 25.0, 30.0])
-  prices_c = np.array([5.0, 5.0, 5.0, 5.0])
+  prices_a = np.array([10.0, 10.0, 10.0, 12.0, 14.0, 14.0, 14.0])
+  prices_b = np.array([20.0, 20.0, 20.0, 25.0, 30.0, 30.0, 30.0])
+  prices_c = np.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0])
   prices = np.concatenate([prices_a, prices_b, prices_c])
 
   dp = DataProvider(
     {
-      "ts": np.tile(np.arange(4), 3),
+      "ts": np.tile(np.arange(7), 3),
       "open": prices,
       "close": prices,
       "price": prices,
-      "dividend": np.zeros(12),
-      "transfer_shares": np.zeros(12),
-      "right_shares": np.zeros(12),
-      "right_price": np.zeros(12),
+      "raw_vwap": prices,
+      "dividend": np.zeros(21),
+      "transfer_shares": np.zeros(21),
+      "right_shares": np.zeros(21),
+      "right_price": np.zeros(21),
     },
     objs=["SH600000", "SZ000001", "SZ000002"],
   )
@@ -277,7 +281,7 @@ def test_portfolio_dynamic_universe_and_runoff_mode():
   class DynamicUniverseStrategy(Strategy):
     def execute(self, ctx: PortfolioContext):
       if ctx.bar == 1:
-        # Bar 1: whitelist contains only A and B
+        # Bar 1: whitelist contains only A and B -> fills at bar 2
         ctx.set_universe(["SH600000", "SZ000001"])
         assert ctx.universe == {"SH600000", "SZ000001"}
 
@@ -286,13 +290,13 @@ def test_portfolio_dynamic_universe_and_runoff_mode():
         # Buy A (in universe)
         ctx.buy("SH600000", percent=0.5)
 
-      elif ctx.bar == 2:
-        # After Bar 1 execution: A was bought, C was blocked
+      elif ctx.bar == 3:
+        # After Bar 2 execution: A was bought, C was blocked
         assert ctx.account.has_position("SH600000")
         assert not ctx.account.has_position("SZ000002")
         assert "SH600000" in ctx.account.held_objs
 
-        # Bar 2: Universe rotates to only B and C (A is dropped -> becomes Runoff!)
+        # Bar 3: Universe rotates to only B and C (A is dropped -> becomes Runoff!) -> fills at bar 4
         ctx.set_universe(["SZ000001", "SZ000002"])
         assert "SH600000" in ctx.account.runoff_objs(ctx.universe)
 
@@ -301,13 +305,13 @@ def test_portfolio_dynamic_universe_and_runoff_mode():
         # But buy B (now in universe)
         ctx.buy("SZ000001", percent=0.5)
 
-      elif ctx.bar == 3:
+      elif ctx.bar == 5:
         # Both A and B are held
         assert ctx.account.has_position("SH600000")
         assert ctx.account.has_position("SZ000001")
         assert "SH600000" in ctx.account.runoff_objs(ctx.universe)
 
-        # Natural liquidation (Runoff mode): sell A even though it is not in current universe!
+        # Natural liquidation (Runoff mode): sell A even though it is not in current universe -> fills at bar 6
         ctx.sell("SH600000", percent=1.0)
 
   acc = PortfolioAccount(20000.0, dp)
@@ -324,7 +328,7 @@ def test_portfolio_dynamic_universe_and_runoff_mode():
 
 
 def test_portfolio_context_run_selector():
-  prices_a = np.array([10.0, 12.0, 15.0, 20.0])
+  prices_a = np.array([10.0, 12.0, 12.0, 20.0])
   prices_b = np.array([10.0, 10.0, 10.0, 10.0])
   prices = np.concatenate([prices_a, prices_b])
 
@@ -334,6 +338,7 @@ def test_portfolio_context_run_selector():
       "open": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": np.zeros(8),
       "transfer_shares": np.zeros(8),
       "right_shares": np.zeros(8),
@@ -373,20 +378,21 @@ def test_portfolio_context_run_selector():
 
 def test_portfolio_rebalance_tolerance_band():
   # Test that rebalance with tolerance suppresses micro trades but executes liquidations
-  prices_a = np.array([10.0, 10.0, 10.0, 10.0, 10.0])
-  prices_b = np.array([10.0, 10.0, 10.0, 10.0, 10.0])
+  prices_a = np.array([10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+  prices_b = np.array([10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
   prices = np.concatenate([prices_a, prices_b])
 
   dp = DataProvider(
     {
-      "ts": np.tile(np.arange(5), 2),
+      "ts": np.tile(np.arange(6), 2),
       "open": prices,
       "close": prices,
       "price": prices,
-      "dividend": np.zeros(10),
-      "transfer_shares": np.zeros(10),
-      "right_shares": np.zeros(10),
-      "right_price": np.zeros(10),
+      "raw_vwap": prices,
+      "dividend": np.zeros(12),
+      "transfer_shares": np.zeros(12),
+      "right_shares": np.zeros(12),
+      "right_price": np.zeros(12),
     },
     objs=["SH600000", "SZ000001"],
   )
@@ -394,16 +400,16 @@ def test_portfolio_rebalance_tolerance_band():
   class TolStrategy(Strategy):
     def execute(self, ctx: PortfolioContext):
       if ctx.bar == 1:
-        # Initial 50/50 allocation
+        # Initial 50/50 allocation -> fills at bar 2
         ctx.rebalance(np.array([0.5, 0.5]))
       elif ctx.bar == 2:
-        # Micro deviation within 5% tolerance: target 0.52 vs current ~0.50
+        # Micro deviation within 5% tolerance: target 0.52 vs current ~0.50 -> fills at bar 3 (suppressed)
         ctx.rebalance(np.array([0.52, 0.48]), tolerance=0.05)
       elif ctx.bar == 3:
-        # Large deviation outside 5% tolerance: target 0.70 vs current ~0.50
+        # Large deviation outside 5% tolerance: target 0.70 vs current ~0.50 -> fills at bar 4
         ctx.rebalance(np.array([0.70, 0.30]), tolerance=0.05)
       elif ctx.bar == 4:
-        # Full liquidation on SZ000001 even within tolerance
+        # Full liquidation on SZ000001 even within tolerance -> fills at bar 5
         ctx.rebalance(np.array([1.0, 0.0]), tolerance=0.05)
 
   acc = PortfolioAccount(10000.0, dp, fee=Fee.zero())
@@ -411,13 +417,13 @@ def test_portfolio_rebalance_tolerance_band():
   runner.run(TolStrategy())
 
   records = acc.records
-  # At bar 1: 2 buys (SH600000, SZ000001)
-  assert sum(1 for r in records if r.bar == 1) == 2
-  # At bar 2: deviation <= 0.05, so NO trades at bar 2!
-  assert sum(1 for r in records if r.bar == 2) == 0
-  # At bar 3: deviation > 0.05, trades occur
-  assert sum(1 for r in records if r.bar == 3) > 0
-  # At bar 4: SZ000001 must be completely liquidated
+  # At bar 2: 2 buys (SH600000, SZ000001)
+  assert sum(1 for r in records if r.bar == 2) == 2
+  # At bar 3: deviation <= 0.05, so NO trades at bar 3!
+  assert sum(1 for r in records if r.bar == 3) == 0
+  # At bar 4: deviation > 0.05, trades occur
+  assert sum(1 for r in records if r.bar == 4) > 0
+  # At bar 5: SZ000001 must be completely liquidated
   assert acc.positions[1].shares == 0.0
 
 
@@ -430,6 +436,7 @@ def test_portfolio_context_panel_warning_and_slice(caplog):
       "open": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": np.zeros(10),
       "transfer_shares": np.zeros(10),
       "right_shares": np.zeros(10),
@@ -486,18 +493,19 @@ def test_historical_panel_selector_fin_only_year_warning():
 
 
 def test_rebalance_and_buy_universe_whitelist_guard():
-  # 2 stocks, 4 bars
-  prices = np.full(8, 10.0)
+  # 2 stocks, 5 bars (under next_vwap lag=1)
+  prices = np.full(10, 10.0)
   dp = DataProvider(
     {
-      "ts": np.tile(np.arange(4), 2),
+      "ts": np.tile(np.arange(5), 2),
       "open": prices,
       "close": prices,
       "price": prices,
-      "dividend": np.zeros(8),
-      "transfer_shares": np.zeros(8),
-      "right_shares": np.zeros(8),
-      "right_price": np.zeros(8),
+      "raw_vwap": prices,
+      "dividend": np.zeros(10),
+      "transfer_shares": np.zeros(10),
+      "right_shares": np.zeros(10),
+      "right_price": np.zeros(10),
     },
     objs=["SH600000", "SZ000001"],
   )
@@ -505,28 +513,23 @@ def test_rebalance_and_buy_universe_whitelist_guard():
   class WhitelistStrategy(Strategy):
     def execute(self, ctx: PortfolioContext):
       if ctx.bar == 1:
-        # Whitelist ONLY SH600000
+        # Whitelist ONLY SH600000 -> fills at bar 2
         ctx.set_universe(["SH600000"])
-        # Attempt to rebalance 50% into SH600000 and 50% into SZ000001
         ctx.rebalance(np.array([0.5, 0.5]))
-      elif ctx.bar == 2:
-        # In bar 2, verify SH600000 was bought, SZ000001 was NOT bought
+      elif ctx.bar == 3:
+        # After bar 2 execution, verify SH600000 was bought, SZ000001 was NOT bought
         assert ctx.account.positions[0].shares > 0
         assert ctx.account.positions[1].shares == 0.0
 
-        # Now whitelist ONLY SZ000001; SH600000 drops into Runoff mode
+        # Now whitelist ONLY SZ000001; SH600000 drops into Runoff mode -> fills at bar 4
         ctx.set_universe(["SZ000001"])
-        # Attempt to allocate 80% to SH600000 (outside universe) and 20% to SZ000001
         ctx.rebalance(np.array([0.8, 0.2]))
 
   acc = PortfolioAccount(10000.0, dp, fee=Fee.zero())
   runner = PortfolioRunner(acc)
   runner.run(WhitelistStrategy())
 
-  # Bar 1 result checked in bar 2.
-  # At the end of bar 2:
-  # SH600000 was outside universe in bar 2, so its 80% request was capped at current holding (cannot buy more!)
-  # SZ000001 was inside universe in bar 2, so it was bought!
+  # After bar 4 execution, SZ000001 was bought!
   assert acc.positions[1].shares > 0.0
 
 
@@ -539,6 +542,7 @@ def test_set_universe_and_run_selector_missing_objs_warning():
       "open": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": np.zeros(8),
       "transfer_shares": np.zeros(8),
       "right_shares": np.zeros(8),

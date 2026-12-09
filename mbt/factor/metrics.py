@@ -408,7 +408,7 @@ def compute_quantile_analyses(
 
   buy_mask = fwd_set.buy_mask
   entry_mode = fwd_set.entry
-  if entry_mode in ("next_open", "open_close"):
+  if entry_mode in ("next_vwap", "next_open", "open_close"):
     entry_ok_at_s = np.zeros((n_objs, bars), dtype=bool)
     if bars > 1:
       entry_ok_at_s[:, :-1] = buy_mask[:, 1:]
@@ -949,7 +949,7 @@ def _simulate_discrete_path(
   """Simulate a single discrete buy-and-hold path with exact rebalance turnover & cost."""
   n_objs, bars = bins_arr.shape
   buy_mask = fwd_set.buy_mask
-  if fwd_set.entry in ("next_open", "open_close"):
+  if fwd_set.entry in ("next_vwap", "next_open", "open_close"):
     entry_ok_at_s = np.zeros((n_objs, bars), dtype=bool)
     if bars > 1:
       entry_ok_at_s[:, :-1] = buy_mask[:, 1:]

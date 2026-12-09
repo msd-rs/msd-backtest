@@ -6,7 +6,12 @@ import itertools
 import time
 from typing import Tuple
 
-from mbt.shared import apply_price_adjustment, get_limit_ratio, to_statutory_disclosure_date
+from mbt.shared import (
+  apply_price_adjustment,
+  compute_limit_masks,
+  get_limit_ratio,
+  to_statutory_disclosure_date,
+)
 import pymsd
 from mbt.select.panel import Panel
 from mbt.select.selector import SelectorDataProvider
@@ -166,26 +171,11 @@ SELECT * FROM stock_shares WHERE obj in ({where_}) {date_where} limit -{start[2]
       if col not in data:
         data[col] = np.zeros_like(data["close"])
 
-    # groups 必须等于返回的股票数(而非入参数量: 可能重复/未排序)
-    # 使用 al.Context 进行短周期上下文管理，避免污染全局上下文
-    with al.Context(groups=len(loaded), flags=al.FLAG_SKIP_NAN):
-      # limit_ratio 必须按返回块顺序生成, 且基于未复权除权参考价计算涨跌停, 避免前复权缩放后 round 失真
-      limit_ratio = get_limit_ratio(loaded, repeat=bars)
-      prev_raw_close = al.REF(data["close"], 1)
-      denom = 1.0 + data["transfer_shares"] + data["right_shares"]
-      denom = np.where(denom > 0, denom, 1.0)
-      ex_ref_price = (
-        prev_raw_close - data["dividend"] + data["right_shares"] * data["right_price"]
-      ) / denom
-      limit_up_price = np.round(ex_ref_price * (1.0 + limit_ratio), 2)
-      limit_down_price = np.round(ex_ref_price * (1.0 - limit_ratio), 2)
-      valid_ref = ~np.isnan(prev_raw_close) & (prev_raw_close > 0)
-      is_limit_up = valid_ref & (data["close"] == data["high"]) & (data["close"] >= limit_up_price)
-      is_limit_down = valid_ref & (data["close"] == data["low"]) & (data["close"] <= limit_down_price)
-      data["limited"] = np.where(is_limit_up, 1, np.where(is_limit_down, -1, 0))
-
     # Apply geometric split/dividend adjustment factors (BW_SPLIT_FACTOR default)
+    # and compute unadjusted mode-specific daily limit masks
     apply_price_adjustment(data, groups=len(loaded))
+    limit_ratio = get_limit_ratio(loaded, repeat=bars)
+    compute_limit_masks(data, groups=len(loaded), limit_ratio=limit_ratio)
 
     full_df = pl.DataFrame(data)
 

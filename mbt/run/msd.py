@@ -9,7 +9,12 @@ import polars as pl
 import alpha as al
 import pymsd
 from mbt import DataProvider
-from mbt.shared import apply_price_adjustment, get_limit_ratio, to_statutory_disclosure_date
+from mbt.shared import (
+  apply_price_adjustment,
+  compute_limit_masks,
+  get_limit_ratio,
+  to_statutory_disclosure_date,
+)
 
 logger = logging.getLogger("msd_loader")
 
@@ -375,30 +380,9 @@ SELECT * FROM stock_shares WHERE obj in ({where_}) {shares_ts_cond}{shares_limit
           )
 
   data["limit_ratio"] = get_limit_ratio(objs, repeat=dp.bars)
-
-  # keep original unadjusted prices for realistic execution & limit calculation
-  data["raw_open"] = data["open"].copy()
-  data["raw_high"] = data["high"].copy()
-  data["raw_low"] = data["low"].copy()
-  data["raw_close"] = data["close"].copy()
-  data["price"] = data["close"].copy()
-
-  with al.Context(groups=dp.groups, flags=al.FLAG_SKIP_NAN):
-    # Calculate limit up/down on unadjusted prices with corporate-action reference price
-    prev_raw_close = al.REF(data["price"], 1)
-    denom = 1.0 + data["transfer_shares"] + data["right_shares"]
-    denom = np.where(denom > 0, denom, 1.0)
-    ex_ref_price = (
-      prev_raw_close - data["dividend"] + data["right_shares"] * data["right_price"]
-    ) / denom
-    limit_up_price = np.round(ex_ref_price * (1.0 + data["limit_ratio"]), 2)
-    limit_down_price = np.round(ex_ref_price * (1.0 - data["limit_ratio"]), 2)
-    is_limit_up = (data["price"] == data["high"]) & (data["price"] >= limit_up_price)
-    is_limit_down = (data["price"] == data["low"]) & (data["price"] <= limit_down_price)
-    data["limited"] = np.where(is_limit_up, 1, np.where(is_limit_down, -1, 0))
-
   apply_price_adjustment(data, groups=dp.groups)
-  logger.info("geometric adjustment factors generated and applied")
+  compute_limit_masks(data, groups=dp.groups, limit_ratio=data["limit_ratio"])
+  logger.info("geometric adjustment factors and mode-specific limit masks generated")
 
   if dp.bars == 0:
     raise ValueError("No data found for the given objs and date range.")

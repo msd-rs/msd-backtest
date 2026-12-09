@@ -26,6 +26,7 @@ from mbt.factor.expr import (
 )
 from mbt.factor.factor import Factor, load_factor
 from mbt.factor.report import export_report
+from mbt.factor.returns import DEFAULT_ENTRY_MODE, VALID_ENTRY_MODES
 from mbt.run.backend import parse_kv_args
 from mbt.run.cli import expand_objs
 
@@ -150,9 +151,9 @@ def build_parser() -> argparse.ArgumentParser:
   parser.add_argument(
     "--entry",
     type=str,
-    choices=["next_open", "open_close", "close"],
-    default="next_open",
-    help="Forward return alignment: 'next_open' (default), 'open_close' (al.FRET), or 'close'",
+    choices=list(VALID_ENTRY_MODES),
+    default=DEFAULT_ENTRY_MODE,
+    help="Forward return alignment: 'next_vwap' (default), 'next_open', or 'open_close' (al.FRET)",
   )
   parser.add_argument(
     "--include-limit",

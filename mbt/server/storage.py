@@ -476,7 +476,7 @@ def write_portfolio_result(
       "traded_objs_count": int(metrics.get("traded_objs_count", 0)),
       "rebalance_records_count": int(df_reb.height),
       "trades_count": int(df_trades.height),
-      "exec_mode": str(metrics.get("exec_mode", "close")),
+      "exec_mode": str(metrics.get("exec_mode", "next_vwap")),
       "holdout": holdout,
       "diagnostics": diagnostics,
       "elapsed": float(elapsed),

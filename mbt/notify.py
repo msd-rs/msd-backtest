@@ -5,6 +5,8 @@ from __future__ import annotations
 
 """Daily portfolio signal formatting and multi-target webhook notification via Apprise."""
 
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE
+
 from dataclasses import dataclass
 import json
 import logging
@@ -173,7 +175,7 @@ def format_daily_signal(
   title = f"{prefix}Portfolio {tag} ({date_str})"
 
   pos_ratio = float(snapshot.get("position_ratio", 0.0))
-  exec_mode = snapshot.get("exec_mode", "close")
+  exec_mode = snapshot.get("exec_mode", DEFAULT_EXEC_MODE)
 
   if detail == "minimal":
     lines = [

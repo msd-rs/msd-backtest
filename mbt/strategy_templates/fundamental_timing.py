@@ -151,7 +151,7 @@ class FundamentalTimingStrategy(mbt.PortfolioStrategy):
   """基本面与顺势右侧择时组合交易策略 (支持按季度/定时器全市场成分换血)."""
 
   portfolio: bool = True
-  exec_mode: str = "close"
+  exec_mode: str = "next_vwap"
   warmup_bars: int = 60
   fin_fields: list[str] | None = ["f205", "f197", "f003"]
 

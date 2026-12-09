@@ -17,6 +17,16 @@ from .stocks import (
   get_stock_industry_map,
 )
 from .adjust import apply_price_adjustment
+from .exec_mode import (
+  DEFAULT_EXEC_MODE,
+  EXEC_MODE_NEXT_OPEN,
+  EXEC_MODE_NEXT_VWAP,
+  VALID_EXEC_MODES,
+  compute_limit_masks,
+  resolve_deal_prices,
+  resolve_limited_array,
+  validate_exec_mode,
+)
 from .financial import to_statutory_disclosure_date
 from .downsample import minmax_downsample
 from .inspect_strategy import (
@@ -38,6 +48,9 @@ __all__ = [
   'ALL_STOCKS',
   'A_STOCKS',
   'A_STOCKS_EXCLUDE_ST',
+  'DEFAULT_EXEC_MODE',
+  'EXEC_MODE_NEXT_OPEN',
+  'EXEC_MODE_NEXT_VWAP',
   'FOUNDS',
   'KIND_INDEX',
   'KIND_FUND',
@@ -51,15 +64,20 @@ __all__ = [
   'STATUS_ST',
   'STATUS_STAR_ST',
   'StrategyMetadata',
+  'VALID_EXEC_MODES',
   'VALID_RUN_MODES',
   'apply_price_adjustment',
+  'compute_limit_masks',
   'get_limit_ratio',
   'get_industry_by_stocks',
   'get_stock_by_industries',
   'get_stock_industry_map',
   'inspect_strategy_file',
   'minmax_downsample',
+  'resolve_deal_prices',
+  'resolve_limited_array',
   'to_statutory_disclosure_date',
+  'validate_exec_mode',
 ]
 
 

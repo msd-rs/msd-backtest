@@ -654,7 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
   p_reg.add_argument("-B", "--benchmark", default=None, help="Benchmark index code")
   p_reg.add_argument("-c", "--cash", default=None, help="Initial cash")
   p_reg.add_argument("-f", "--fee", default=None, help="Fee config path")
-  p_reg.add_argument("--exec-mode", choices=["close", "next_open"], default=None, help="Execution mode ('close' or 'next_open')")
+  p_reg.add_argument("--exec-mode", choices=["next_vwap", "next_open"], default=None, help="Execution mode ('next_vwap' or 'next_open')")
   p_reg.add_argument("--warmup-bars", type=int, default=None, help="Warmup bars before start date")
   p_reg.add_argument("--holdout", default=None, help="Holdout split date or duration")
   p_reg.add_argument("-m", "--msd-host", "--msd", dest="msd_host", default=None, help="MSD server URL")
@@ -671,7 +671,7 @@ def build_parser() -> argparse.ArgumentParser:
   p_reg.add_argument("--factor-periods", "--periods", dest="factor_periods", default=None, help="Comma-separated forward return periods")
   p_reg.add_argument("--factor-primary-period", "--primary-period", dest="factor_primary_period", type=int, default=None, help="Primary holding period")
   p_reg.add_argument("--factor-quantiles", "--quantiles", dest="factor_quantiles", type=int, default=None, help="Number of quantile buckets")
-  p_reg.add_argument("--factor-entry", "--entry", dest="factor_entry", choices=["next_open", "open_close", "close"], default=None, help="Forward return entry timing")
+  p_reg.add_argument("--factor-entry", "--entry", dest="factor_entry", choices=["next_vwap", "next_open", "open_close"], default=None, help="Forward return entry timing")
   p_reg.add_argument(
     "--factor-exclude-limit",
     "--exclude-limit",

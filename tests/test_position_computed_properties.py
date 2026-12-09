@@ -39,7 +39,7 @@ def test_single_account_position_lifecycle():
   """验证单标的账户交易流程中 Position 对象的 ror, unrealized_pnl 与 holding_days 联动."""
   n_bars = 10
   dates = np.arange(np.datetime64("2024-01-01"), np.datetime64("2024-01-11"), dtype="datetime64[D]")
-  prices = np.array([10.0, 10.5, 11.0, 11.5, 9.0, 9.5, 10.0, 10.0, 10.0, 10.0])
+  prices = np.array([10.0, 10.0, 10.5, 11.0, 11.5, 9.0, 9.5, 10.0, 10.0, 10.0])
 
   dp = DataProvider(
     {
@@ -49,6 +49,7 @@ def test_single_account_position_lifecycle():
       "low": prices * 0.99,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": np.zeros(n_bars),
       "transfer_shares": np.zeros(n_bars),
       "right_shares": np.zeros(n_bars),
@@ -63,25 +64,25 @@ def test_single_account_position_lifecycle():
     def execute(self, ctx):
       pos = ctx.position()
       if ctx.bar == 1:
-        # Buy on bar 1 (@ 10.5)
+        # Signal on bar 1 -> executes at bar 2 raw_vwap (10.5)
         ctx.buy(True, percent=1.0)
-      elif ctx.bar == 2:
-        # Bar 2 (@ 11.0), 1 day held
+      elif ctx.bar == 3:
+        # Bar 3 (@ 11.0), 1 bar held (since bar 2 fill)
         assert pos.is_holding
         assert pos.holding_days == 1
         assert np.isclose(pos.raw_cost_price, 10.5)
         assert np.isclose(pos.raw_mark_price, 11.0)
         assert np.isclose(pos.ror, (11.0 - 10.5) / 10.5)
         assert np.isclose(pos.unrealized_pnl, pos.pnl)
-      elif ctx.bar == 4:
-        # Bar 4 (@ 9.0), 3 days held
+      elif ctx.bar == 5:
+        # Bar 5 (@ 9.0), 3 days held
         assert pos.holding_days == 3
         # Price dropped to 9.0 -> loss
         assert pos.ror < 0.0
         assert pos.unrealized_pnl < 0.0
-        # Liquidate
+        # Liquidate (fills at bar 6)
         ctx.sell(True, percent=1.0)
-      elif ctx.bar == 5:
+      elif ctx.bar == 7:
         # Flat position
         assert not pos.is_holding
         assert pos.holding_days == 0
@@ -94,10 +95,10 @@ def test_single_account_position_lifecycle():
 
 def test_portfolio_account_position_lifecycle():
   """验证多标的组合账户中通过 ctx.position(obj) 获取的各计算属性."""
-  n_bars = 6
-  dates = np.tile(np.arange(6), 2)
-  p_a = np.array([10.0, 10.0, 12.0, 13.0, 14.0, 15.0])
-  p_b = np.array([20.0, 20.0, 18.0, 17.0, 16.0, 15.0])
+  n_bars = 7
+  dates = np.tile(np.arange(n_bars), 2)
+  p_a = np.array([10.0, 10.0, 10.0, 12.0, 13.0, 14.0, 15.0])
+  p_b = np.array([20.0, 20.0, 20.0, 18.0, 17.0, 16.0, 15.0])
 
   dp = DataProvider(
     {
@@ -106,10 +107,11 @@ def test_portfolio_account_position_lifecycle():
       "close": np.concatenate([p_a, p_b]),
       "price": np.concatenate([p_a, p_b]),
       "raw_close": np.concatenate([p_a, p_b]),
-      "dividend": np.zeros(12),
-      "transfer_shares": np.zeros(12),
-      "right_shares": np.zeros(12),
-      "right_price": np.zeros(12),
+      "raw_vwap": np.concatenate([p_a, p_b]),
+      "dividend": np.zeros(2 * n_bars),
+      "transfer_shares": np.zeros(2 * n_bars),
+      "right_shares": np.zeros(2 * n_bars),
+      "right_price": np.zeros(2 * n_bars),
     },
     objs=["SH600000", "SZ000001"],
   )
@@ -124,11 +126,11 @@ def test_portfolio_account_position_lifecycle():
       pos_b = ctx.position("SZ000001")
 
       if ctx.bar == 1:
-        # Buy both on bar 1 (@ 10.0 and 20.0)
+        # Signal on bar 1 -> fills at bar 2 (@ 10.0 and 20.0)
         ctx.buy("SH600000", percent=0.5)
         ctx.buy("SZ000001", percent=0.5)
-      elif ctx.bar == 2:
-        # 1 bar held (bar 2: p_a=12.0 -> +20%, p_b=18.0 -> -10%)
+      elif ctx.bar == 3:
+        # 1 bar held (bar 3: p_a=12.0 -> +20%, p_b=18.0 -> -10%)
         assert pos_a.is_holding
         assert pos_a.holding_days == 1
         assert np.isclose(pos_a.ror, 0.20)
@@ -138,18 +140,18 @@ def test_portfolio_account_position_lifecycle():
         assert pos_b.holding_days == 1
         assert np.isclose(pos_b.ror, -0.10)
         assert pos_b.unrealized_pnl < 0.0
-      elif ctx.bar == 3:
-        assert pos_a.holding_days == 2
-        # Sell A on bar 3
-        ctx.sell("SH600000", percent=1.0)
       elif ctx.bar == 4:
+        assert pos_a.holding_days == 2
+        # Sell A on bar 4 (fills at bar 5)
+        ctx.sell("SH600000", percent=1.0)
+      elif ctx.bar == 6:
         # A is sold
         assert not pos_a.is_holding
         assert pos_a.holding_days == 0
         assert pos_a.ror == 0.0
-        # B is still held (3 days held)
+        # B is still held (4 bars held since bar 2 fill)
         assert pos_b.is_holding
-        assert pos_b.holding_days == 3
+        assert pos_b.holding_days == 4
 
   runner = PortfolioRunner(account)
   runner.run(PortfolioLifecycleStrategy())

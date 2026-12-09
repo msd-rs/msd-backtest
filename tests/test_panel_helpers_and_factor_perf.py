@@ -39,6 +39,8 @@ def _make_panel(
       "low": low,
       "close": close,
       "raw_close": close,
+      "vwap": close,
+      "raw_vwap": close,
       "volume": np.full((n_objs, bars), 1e5, dtype=np.float64),
       "limited": np.zeros((n_objs, bars), dtype=np.int32),
       "report_ts": report_ts,

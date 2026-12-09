@@ -27,6 +27,9 @@ def _make_dp(prices_a: np.ndarray, prices_b: np.ndarray) -> DataProvider:
       "open": prices,
       "close": prices,
       "price": prices,
+      "raw_open": prices,
+      "raw_vwap": prices,
+      "vwap": prices,
       "dividend": np.zeros(2 * n),
       "transfer_shares": np.zeros(2 * n),
       "right_shares": np.zeros(2 * n),
@@ -36,10 +39,10 @@ def _make_dp(prices_a: np.ndarray, prices_b: np.ndarray) -> DataProvider:
   )
 
 
-def test_daily_snapshot_close_mode():
+def test_daily_snapshot_next_vwap_mode():
   dp = _make_dp(
-    np.array([10.0, 10.0, 12.0]),
-    np.array([20.0, 20.0, 20.0]),
+    np.array([10.0, 10.0, 10.0, 12.0]),
+    np.array([20.0, 20.0, 20.0, 20.0]),
   )
 
   class BuyLastBarStrategy(Strategy):
@@ -50,11 +53,11 @@ def test_daily_snapshot_close_mode():
         ctx.rebalance(np.array([0.5, 0.5]))
 
   acc = PortfolioAccount(10000.0, dp)
-  PortfolioRunner(acc, exec_mode="close").run(BuyLastBarStrategy())
+  PortfolioRunner(acc).run(BuyLastBarStrategy())
 
   snap = acc.daily_snapshot()
-  assert snap["date"] == "2026-01-07"
-  assert snap["exec_mode"] == "close"
+  assert snap["date"] == "2026-01-08"
+  assert snap["exec_mode"] == "next_vwap"
   assert len(snap["trades"]) >= 1
   assert any(t["obj"] == "SZ000001" and t["action"] == "BUY" for t in snap["trades"])
   assert snap["pending_signals"] == []
@@ -62,6 +65,9 @@ def test_daily_snapshot_close_mode():
   assert snap["total_assets"] > 10000.0
   assert snap["daily_ror"] > 0.0
   assert has_trade_signals(snap) is True
+
+  with pytest.raises(ValueError, match="removed"):
+    PortfolioRunner(acc, exec_mode="close")
 
 
 def test_daily_snapshot_next_open_pending_signals():
@@ -137,7 +143,7 @@ def test_load_notify_config_fail_fast_unset_env(tmp_path, monkeypatch):
 def test_format_daily_signal_compact_and_minimal():
   snap = {
     "date": "2026-01-07",
-    "exec_mode": "close",
+    "exec_mode": "next_vwap",
     "total_assets": 1050000.0,
     "cash": 50000.0,
     "market_value": 1000000.0,
@@ -195,7 +201,7 @@ def test_send_notifications_handles_on_trade_and_failure(monkeypatch, caplog):
 
   hold_snap = {
     "date": "2026-01-07",
-    "exec_mode": "close",
+    "exec_mode": "next_vwap",
     "total_assets": 100000.0,
     "cash": 100000.0,
     "position_ratio": 0.0,

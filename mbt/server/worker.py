@@ -230,7 +230,7 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
     primary_period = int(prim_raw) if prim_raw else None
     quantiles_raw = _str_opt(spec.get("factor_quantiles"))
     quantiles = int(quantiles_raw) if quantiles_raw else 5
-    entry = _str_opt(spec.get("factor_entry")) or "next_open"
+    entry = _str_opt(spec.get("factor_entry")) or "next_vwap"
     exclude_limit = bool(spec.get("factor_exclude_limit", True))
     min_listed_raw = _str_opt(spec.get("factor_min_listed_days"))
     min_listed_days = int(min_listed_raw) if min_listed_raw else 0
@@ -415,7 +415,7 @@ def execute_and_store(spec: dict[str, Any], out_dir: Path | str) -> dict[str, An
   exec_mode = (
     exec_mode_override
     or kv_kwargs.get("exec_mode")
-    or getattr(req.strategy, "exec_mode", "close")
+    or getattr(req.strategy, "exec_mode", "next_vwap")
   )
   fin_lb_spec = _str_opt(spec.get("fin_lookback_days"))
   fin_lookback_days = (

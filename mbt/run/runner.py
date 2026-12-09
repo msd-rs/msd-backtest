@@ -21,6 +21,7 @@ from mbt.account import (
   Record,
 )
 from mbt.strategy import Context, Strategy
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE, validate_exec_mode
 import numpy as np
 import alpha as al
 from alpha.sim import AccountBatch, MarketData, SimConfig, Simulator
@@ -339,14 +340,14 @@ class Runner:
 
   def __init__(
     self,
-    account: Account,
+    account: Account | None,
     /,
-    exec_mode: str = "close",
+    exec_mode: str = DEFAULT_EXEC_MODE,
     check_limit: bool = True,
   ):
-    if exec_mode not in ("close", "next_open"):
-      raise ValueError(f"unsupported exec_mode: {exec_mode}, expected 'close' or 'next_open'")
-    account.exec_mode = exec_mode
+    validate_exec_mode(exec_mode)
+    if account is not None:
+      account.exec_mode = exec_mode
     self.ctx = RunnerContext(account)
     self.exec_mode = exec_mode
     self.check_limit = check_limit
@@ -544,7 +545,7 @@ class Runner:
       fee: Fee model (defaults to Fee.default(), matching CLI; pass Fee.zero() for zero fees).
       unit: Trading lot size.
       slippage: Execution slippage fraction.
-      exec_mode: Execution mode ('close' or 'next_open'); defaults to strategy_cls.exec_mode.
+      exec_mode: Execution mode ('next_vwap' or 'next_open'); defaults to strategy_cls.exec_mode.
       check_limit: Whether to enforce daily limit-up/limit-down restrictions.
       exclude_benchmark: If True and groups > 1, excludes group 0 from summary metrics.
 
@@ -555,9 +556,9 @@ class Runner:
     if dp.groups == 0 or dp.bars == 0 or not param_grid:
       return []
 
-    eff_mode = exec_mode or getattr(strategy_cls, "exec_mode", "close")
-    if eff_mode not in ("close", "next_open"):
-      raise ValueError(f"unsupported exec_mode: {eff_mode}, expected 'close' or 'next_open'")
+    eff_mode = validate_exec_mode(
+      exec_mode or getattr(strategy_cls, "exec_mode", DEFAULT_EXEC_MODE)
+    )
 
     fee_obj = fee if fee is not None else Fee.default()
     warmup_b = int(getattr(dp, "warmup_bars", 0))

@@ -4,7 +4,7 @@
 """Deterministic test portfolio strategy guaranteed to emit trade signals on every bar.
 
 Designed for end-to-end testing of PortfolioAccount execution and webhook
-notifications (`--notify`, `--notify-on-trade`, `--exec-mode close|next_open`).
+notifications (`--notify`, `--notify-on-trade`, `--exec-mode next_vwap|next_open`).
 
 Usage:
   uv run python -m mbt.run.cli strategy/notify_test_strategy.py \\

@@ -23,9 +23,9 @@ from mbt.run.overview import PALETTE, _configure_fonts
 logger = logging.getLogger("factor")
 
 _ENTRY_LABELS = {
+  "next_vwap": "次日均价(VWAP)",
   "next_open": "次日开盘",
   "open_close": "次开至收盘",
-  "close": "当日收盘",
 }
 
 _WINSORIZE_LABELS = {

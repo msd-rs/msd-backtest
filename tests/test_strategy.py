@@ -26,8 +26,8 @@ class SyntheticStrategy(Strategy):
 
 
 def test_strategy_actions_and_assets_with_unrounded_data():
-  # Create synthetic data with 6 bars using unrounded prices
-  prices = np.array([10.33, 10.33, 10.33, 20.45, 20.45, 10.33])
+  # Create synthetic data with 7 bars using unrounded prices under default next_vwap (lag=1)
+  prices = np.array([10.33, 10.33, 10.33, 20.45, 20.45, 10.33, 10.33])
   dates = np.arange(len(prices))
 
   dp = DataProvider(
@@ -38,6 +38,7 @@ def test_strategy_actions_and_assets_with_unrounded_data():
       "low": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "bw_price": prices,
       "fw_price": prices,
       "dividend": np.zeros(len(prices)),
@@ -53,15 +54,16 @@ def test_strategy_actions_and_assets_with_unrounded_data():
   runner = Runner(account)
   runner.run(SyntheticStrategy())
 
-  # Expected actions:
-  # Bar 0 (price 10.33): Skipped by Runner (iterator starts at i=1). Action: Keep
-  # Bar 1 (price 10.33): Buy triggered. 1500 / 10.33 = 145.2. unit=100 -> 100 shares. Cost: 1033.0. cash=467.0
-  # Bar 2 (price 10.33): Buy triggered again. 467 / 10.33 = 45.2. unit=100 -> 0 shares -> BuyNoCash
-  # Bar 3 (price 20.45): Sell triggered. Sell 100 shares. Gained: 2045.0. cash=2512.0
-  # Bar 4 (price 20.45): Sell triggered again, but shares=0 -> SellNoHold
-  # Bar 5 (price 10.33): Buy triggered. 2512 / 10.33 = 243.1. unit=100 -> 200 shares. Cost: 2066.0. cash=446.0
-
+  # Expected actions (signal at bar t executes at bar t+1 raw_vwap):
+  # Bar 0: Skipped by Runner (start_bar=1) -> Keep
+  # Bar 1: no prior signal (lag=1) -> Keep; emits buy signal (10.33)
+  # Bar 2: fills bar 1 buy @ 10.33 -> 100 shares (cost 1033.0, cash 467.0); emits buy signal (10.33)
+  # Bar 3: fills bar 2 buy @ 20.45 -> cash 467 < 2045 -> BuyNoCash; emits sell signal (20.45)
+  # Bar 4: fills bar 3 sell @ 20.45 -> 100 shares sold -> cash 2512.0; emits sell signal (20.45)
+  # Bar 5: fills bar 4 sell @ 10.33 -> 0 shares -> SellNoHold; emits buy signal (10.33)
+  # Bar 6: fills bar 5 buy @ 10.33 -> 200 shares (cost 2066.0, cash 446.0)
   expected_actions = [
+    ACTION_KEEP,
     ACTION_KEEP,
     ACTION_BUY,
     ACTION_BUY_NO_CASH,
@@ -74,14 +76,7 @@ def test_strategy_actions_and_assets_with_unrounded_data():
     f"Expected actions {expected_actions}, got {actual_actions}"
   )
 
-  # Expected assets tracking cost basis:
-  # Bar 0 (price 10.33): 1500 cash
-  # Bar 1 (price 10.33): 100 shares @ 10.33 + 467.0 cash = 1033.0 + 467.0 = 1500.0
-  # Bar 2 (price 10.33): 100 shares @ 10.33 + 467.0 cash = 1500.0
-  # Bar 3 (price 20.45): 0 shares + 2512.0 cash = 2512.0
-  # Bar 4 (price 20.45): 0 shares + 2512.0 cash = 2512.0
-  # Bar 5 (price 10.33): 200 shares @ 10.33 + 446.0 cash = 2066.0 + 446.0 = 2512.0
-  expected_assets = [1500.0, 1500.0, 1500.0, 2512.0, 2512.0, 2512.0]
+  expected_assets = [1500.0, 1500.0, 1500.0, 2512.0, 2512.0, 2512.0, 2512.0]
   actual_assets = account.assets.tolist()
   assert np.allclose(actual_assets, expected_assets), (
     f"Expected assets {expected_assets}, got {actual_assets}"

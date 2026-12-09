@@ -43,6 +43,8 @@ def _make_dp_with_benchmark(n_stocks: int = 15, bars: int = 120, seed: int = 11)
     "price": close.reshape(-1),
     "volume": vol.reshape(-1),
     "amount": amount.reshape(-1),
+    "vwap": close.reshape(-1),
+    "raw_vwap": close.reshape(-1),
     "total_shares": np.full(total_objs * bars, 1e8, dtype=np.float64),
     "tradable_shares": np.full(total_objs * bars, 8e7, dtype=np.float64),
     "limited": np.zeros(total_objs * bars, dtype=np.int32),

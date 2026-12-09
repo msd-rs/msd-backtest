@@ -143,9 +143,9 @@ export function SystemConfigDialog({
                   id="sys-exec-mode"
                   name="exec_mode"
                   value={draft.exec_mode}
-                  onChange={(e) => update("exec_mode", e.target.value as "close" | "next_open")}
+                  onChange={(e) => update("exec_mode", e.target.value as "next_vwap" | "next_open")}
                 >
-                  <option value="close">close (收盘成交)</option>
+                  <option value="next_vwap">next_vwap (次日均价)</option>
                   <option value="next_open">next_open (次日开盘)</option>
                 </SelectNative>
               </div>
@@ -228,12 +228,12 @@ export function SystemConfigDialog({
                   id="sys-f-entry"
                   value={draft.factor_entry}
                   onChange={(e) =>
-                    update("factor_entry", e.target.value as "next_open" | "open_close" | "close")
+                    update("factor_entry", e.target.value as "next_vwap" | "next_open" | "open_close")
                   }
                 >
+                  <option value="next_vwap">next_vwap</option>
                   <option value="next_open">next_open</option>
                   <option value="open_close">open_close</option>
-                  <option value="close">close</option>
                 </SelectNative>
               </div>
               <div className="space-y-1">

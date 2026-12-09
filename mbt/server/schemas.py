@@ -24,7 +24,7 @@ class SystemDefaultsSchema(BaseModel):
   benchmark: str = "SH000300"
   cash: float = Field(default=10000000.0, gt=0)
   fee: str = ""
-  exec_mode: Literal["close", "next_open"] = "close"
+  exec_mode: Literal["next_vwap", "next_open"] = "next_vwap"
   warmup_bars: int = Field(default=0, ge=0)
   holdout: str = ""
   fin_fields: str = ""
@@ -33,7 +33,7 @@ class SystemDefaultsSchema(BaseModel):
   factor_periods: str = "1,5,10,20"
   factor_primary_period: int | None = None
   factor_quantiles: int = Field(default=5, ge=2)
-  factor_entry: Literal["next_open", "open_close", "close"] = "next_open"
+  factor_entry: Literal["next_vwap", "next_open", "open_close"] = "next_vwap"
   factor_exclude_limit: bool = True
   factor_min_listed_days: int = Field(default=0, ge=0)
   factor_winsorize: Literal["none", "mad", "sigma", "percentile"] = "none"

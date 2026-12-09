@@ -150,6 +150,7 @@ def test_lazy_account_and_portfolio_records_materialization():
       "open": p,
       "close": p,
       "price": p,
+      "raw_vwap": p,
       "dividend": np.zeros(bars),
       "transfer_shares": np.zeros(bars),
       "right_shares": np.zeros(bars),
@@ -171,8 +172,8 @@ def test_lazy_account_and_portfolio_records_materialization():
   assert sub_acc._records is None
   recs = sub_acc.records
   assert len(recs) == 2
-  assert recs[0].ts == 1
-  assert recs[1].ts == 3
+  assert recs[0].ts == 2
+  assert recs[1].ts == 4
 
   # PortfolioAccount lazy records & trades_df
   class PortStrat(Strategy):

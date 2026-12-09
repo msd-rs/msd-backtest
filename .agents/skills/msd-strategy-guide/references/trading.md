@@ -97,7 +97,7 @@ When your strategy **must** inspect current holdings or position returns (e.g., 
    - Always use `ctx.holding_rors()` (or `ctx.holding_ror(obj)`). The engine applies ex-dividend/ex-split adjustments *before* `execute()` runs and accounts for cash dividends and split cost dilution, preventing false `-50%` triggers on 10-for-10 stock splits.
 4. **Respect warmup, `pending_exit`, and lot-size cash sizing**:
    - Return early `if ctx.is_warmup:` before mutating state arrays.
-   - Track `pending_exit[tp_mask] = True` when submitting a sell and reset it when `shares <= 0.0` so `next_open` mode does not duplicate exits or add-ons before the open fill settles.
+   - Track `pending_exit[tp_mask] = True` when submitting a sell and reset it when `shares <= 0.0` so next-bar execution modes (`next_vwap` / `next_open`) do not duplicate exits or add-ons before the fill settles.
    - Remember A-shares trade in lots of `unit = 100`: ensure `initial_cash * buy_percent >= 100 * price` (CLI `-c` defaults to `10,000,000`), otherwise orders are rejected as `ACTION_BUY_NO_CASH`.
 
 
@@ -131,7 +131,7 @@ After writing a strategy, you can run it to verify it works as expected.
   - `price`, `raw_open`, `raw_vwap`: unadjusted raw prices. **Important**: When computing market cap (`ctx.price * ctx.total_shares`) or comparing with per-share financial fields (such as PB = `ctx.price / ctx.f003` or PE), always use unadjusted `ctx.price` rather than adjusted `ctx.close`.
   - `ror` for rate of return since first bar
   - `ror_hold` for rate of return of holding since last buy after clearance.
-  - `limited` used to check whether the bar had reached the daily limit. `0` for no limit, `1` for limit up, `-1` for limit down
+  - `limited`, `limited_open`, `limited_vwap`: unadjusted daily limit masks (`0` normal, `1` limit-up, `-1` limit-down) for close-sealed, open-auction (`next_open`), and one-word/VWAP-pinned (`next_vwap`) constraints respectively.
   - `total_shares`: total shares, total stock shares, use to calculate total market capitalization etc.
   - `tradable_shares`: tradable shares, tradable stock shares, use to calculate tradable market capitalization, turnover etc.
   - Financial fields are named like `f001` can be referred to [financial](./financial.md) (Note: financial records in MSD are indexed by fiscal period end date such as `03-31`, `06-30`, `09-30`, `12-31` and aligned backward to daily bars).

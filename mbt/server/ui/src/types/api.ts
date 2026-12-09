@@ -41,7 +41,7 @@ export interface SystemDefaults {
   benchmark: string;
   cash: number;
   fee: string;
-  exec_mode: "close" | "next_open";
+  exec_mode: "next_vwap" | "next_open";
   warmup_bars: number;
   holdout: string;
   fin_fields: string;
@@ -50,7 +50,7 @@ export interface SystemDefaults {
   factor_periods: string;
   factor_primary_period: number | null;
   factor_quantiles: number;
-  factor_entry: "next_open" | "open_close" | "close";
+  factor_entry: "next_vwap" | "next_open" | "open_close";
   factor_exclude_limit: boolean;
   factor_min_listed_days: number;
   factor_winsorize: "none" | "mad" | "sigma" | "percentile";

@@ -13,7 +13,8 @@ import numpy as np
 
 from mbt.select.panel import Panel
 
-VALID_ENTRY_MODES = ("next_open", "open_close", "close")
+VALID_ENTRY_MODES = ("next_vwap", "next_open", "open_close")
+DEFAULT_ENTRY_MODE = "next_vwap"
 
 
 @dataclasses.dataclass
@@ -42,6 +43,7 @@ class ForwardReturnSet:
 def build_tradability_masks(
   panel: Panel,
   *,
+  entry: str = DEFAULT_ENTRY_MODE,
   exclude_limit: bool = True,
   min_listed_days: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
@@ -49,14 +51,25 @@ def build_tradability_masks(
 
   Args:
     panel: Rectangular ``(n_objs, bars)`` market panel.
-    exclude_limit: When ``True``, bars where ``limited == 1`` (limit-up) are
-      marked non-buyable.
+    entry: Execution alignment mode (``"next_vwap"``, ``"next_open"``, or ``"open_close"``).
+    exclude_limit: When ``True``, limit-up bars (mode-specific ``limited_vwap`` or
+      ``limited_open``, falling back to ``limited``) are marked non-buyable.
     min_listed_days: Minimum number of valid trading bars since a stock's first
       valid bar in the panel before it becomes eligible for factor signals.
 
   Returns:
     Tuple ``(signal_mask, buy_mask, suspended_ratio, limit_filtered_ratio)``.
   """
+  if entry == "close":
+    raise ValueError(
+      "entry='close' has been removed to prevent same-bar lookahead and bid-ask bounce bias; "
+      "use 'next_vwap' (default), 'next_open', or 'open_close'."
+    )
+  if entry not in VALID_ENTRY_MODES:
+    raise ValueError(
+      f"Invalid entry mode {entry!r}. Supported modes: {VALID_ENTRY_MODES}."
+    )
+
   n_objs, bars = panel.n_objs, panel.bars
   close = np.asarray(panel.column("close"), dtype=np.float64)
   open_ = np.asarray(panel.column("open"), dtype=np.float64)
@@ -86,9 +99,24 @@ def build_tradability_masks(
     signal_mask &= listed_ok
 
   buy_mask = valid_bar.copy()
+  if entry == "next_vwap":
+    if "vwap" in panel.columns:
+      vwap = np.asarray(panel.column("vwap"), dtype=np.float64)
+      buy_mask &= np.isfinite(vwap) & (vwap > 0.0)
+    if "raw_vwap" in panel.columns:
+      raw_vwap = np.asarray(panel.column("raw_vwap"), dtype=np.float64)
+      buy_mask &= np.isfinite(raw_vwap) & (raw_vwap > 0.0)
+
   limit_filtered_ratio = 0.0
-  if exclude_limit and "limited" in panel.columns:
-    limited = np.asarray(panel.column("limited"))
+  lim_col = None
+  if exclude_limit:
+    pref_col = "limited_vwap" if entry == "next_vwap" else "limited_open"
+    if pref_col in panel.columns:
+      lim_col = pref_col
+    elif "limited" in panel.columns:
+      lim_col = "limited"
+  if lim_col is not None:
+    limited = np.asarray(panel.column(lim_col))
     is_limit_up = limited == 1
     n_valid = int(np.sum(valid_bar))
     if n_valid > 0:
@@ -102,38 +130,43 @@ def compute_forward_returns(
   panel: Panel,
   periods: Sequence[int] = (1, 5, 10, 20),
   *,
-  entry: str = "next_open",
+  entry: str = DEFAULT_ENTRY_MODE,
   exclude_limit: bool = True,
   min_listed_days: int = 0,
 ) -> ForwardReturnSet:
   """Compute forward total returns on backward-adjusted (geometric ``BW_SPLIT_FACTOR``) prices with tradability masks.
 
-  Forward returns use backward-adjusted ``open`` / ``close`` prices so dividends,
+  Forward returns use backward-adjusted ``vwap`` / ``open`` / ``close`` prices so dividends,
   bonus shares, and splits within the holding window are accurately included in
   total return without negative prices or lookahead bias. Tradability masks use
-  ``raw_close`` / ``raw_open``, ``volume``, and unadjusted-basis ``limited``.
+  ``raw_close`` / ``raw_open`` / ``raw_vwap``, ``volume``, and unadjusted-basis limit masks.
 
   Entry Alignment Modes:
-    * ``"next_open"`` (default): Signal at bar ``t`` close -> enter at bar
+    * ``"next_vwap"`` (default): Signal at bar ``t`` close -> enter at bar
+      ``t + 1`` VWAP -> exit at bar ``t + 1 + p`` VWAP. Matches
+      ``PortfolioStrategy(exec_mode="next_vwap")``.
+    * ``"next_open"``: Signal at bar ``t`` close -> enter at bar
       ``t + 1`` open -> exit at bar ``t + 1 + p`` open. Matches
-      ``PortfolioStrategy(exec_mode="next_open")`` and captures full overnight
-      and intraday returns over ``p`` trading days.
+      ``PortfolioStrategy(exec_mode="next_open")``.
     * ``"open_close"``: Signal at bar ``t`` close -> enter at bar ``t + 1`` open
       -> exit at bar ``t + p`` close, computed via ``alpha.FRET``.
-    * ``"close"``: Signal at bar ``t`` close -> enter at bar ``t`` close -> exit
-      at bar ``t + p`` close (theoretical reference without execution lag).
 
   Args:
     panel: Rectangular ``(n_objs, bars)`` panel.
     periods: Positive integer holding periods in trading bars.
-    entry: Execution alignment mode (``"next_open"``, ``"open_close"``, or ``"close"``).
-    exclude_limit: Exclude limit-up bars (``limited == 1``) on entry day.
+    entry: Execution alignment mode (``"next_vwap"``, ``"next_open"``, or ``"open_close"``).
+    exclude_limit: Exclude limit-up bars on entry day.
     min_listed_days: Minimum valid trading bars before a stock enters the universe.
 
   Returns:
     :class:`ForwardReturnSet` containing per-period forward return matrices and
     step-return matrices for tranche portfolio evaluation.
   """
+  if entry == "close":
+    raise ValueError(
+      "entry='close' has been removed to prevent same-bar lookahead and bid-ask bounce bias; "
+      "use 'next_vwap' (default), 'next_open', or 'open_close'."
+    )
   if entry not in VALID_ENTRY_MODES:
     raise ValueError(
       f"Invalid entry mode {entry!r}. Supported modes: {VALID_ENTRY_MODES}."
@@ -149,13 +182,50 @@ def compute_forward_returns(
 
   signal_mask, buy_mask, susp_ratio, limit_ratio = build_tradability_masks(
     panel,
+    entry=entry,
     exclude_limit=exclude_limit,
     min_listed_days=min_listed_days,
   )
 
   fwd: dict[int, np.ndarray] = {}
 
-  if entry == "next_open":
+  if entry == "next_vwap":
+    if "vwap" not in panel.columns:
+      raise ValueError(
+        "entry='next_vwap' requires backward-adjusted 'vwap' column in panel "
+        "(computed by apply_price_adjustment from amount / volume)."
+      )
+    vwap = np.asarray(panel.column("vwap"), dtype=np.float64)
+    for p in norm_periods:
+      mat = np.full((n_objs, bars), np.nan, dtype=np.float64)
+      if bars > p + 1:
+        end_t = bars - 1 - p
+        p_in = vwap[:, 1 : 1 + end_t]
+        p_out = vwap[:, 1 + p : 1 + p + end_t]
+        ok = (
+          signal_mask[:, :end_t]
+          & buy_mask[:, 1 : 1 + end_t]
+          & np.isfinite(p_in) & (p_in > 0.0)
+          & np.isfinite(p_out) & (p_out > 0.0)
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+          ret = np.where(ok, p_out / p_in - 1.0, np.nan)
+        mat[:, :end_t] = ret
+      fwd[p] = mat
+
+    # Daily VWAP-to-VWAP step return attributed to day d = entry_bar (vwap[d+1]/vwap[d] - 1)
+    step = np.full((n_objs, bars), np.nan, dtype=np.float64)
+    if bars > 1:
+      v0 = vwap[:, :-1]
+      v1 = vwap[:, 1:]
+      ok = np.isfinite(v0) & (v0 > 0.0) & np.isfinite(v1) & (v1 > 0.0)
+      with np.errstate(divide="ignore", invalid="ignore"):
+        step[:, :-1] = np.where(ok, v1 / v0 - 1.0, np.nan)
+    step_first = step
+    step_cont = step
+    entry_lag = 1
+
+  elif entry == "next_open":
     # Enter at open[t+1], exit at open[t+1+p]
     for p in norm_periods:
       mat = np.full((n_objs, bars), np.nan, dtype=np.float64)
@@ -186,8 +256,8 @@ def compute_forward_returns(
     step_cont = step
     entry_lag = 1
 
-  elif entry == "open_close":
-    # Enter at open[t+1], exit at close[t+p] via Rust-accelerated al.FRET
+  else:
+    # entry == "open_close": enter at open[t+1], exit at close[t+p] via Rust-accelerated al.FRET
     open_flat = np.ascontiguousarray(open_, dtype=np.float64).reshape(-1)
     close_flat = np.ascontiguousarray(close, dtype=np.float64).reshape(-1)
     calc_flat = np.ascontiguousarray(buy_mask, dtype=np.float64).reshape(-1)
@@ -212,36 +282,6 @@ def compute_forward_returns(
       with np.errstate(divide="ignore", invalid="ignore"):
         step_cont[:, 1:] = np.where(ok_cc, c1 / c0 - 1.0, np.nan)
     entry_lag = 1
-
-  else:
-    # entry == "close": signal at bar t close -> buy at close[t] -> sell at close[t+p]
-    for p in norm_periods:
-      mat = np.full((n_objs, bars), np.nan, dtype=np.float64)
-      if bars > p:
-        end_t = bars - p
-        p_in = close[:, :end_t]
-        p_out = close[:, p : p + end_t]
-        ok = (
-          signal_mask[:, :end_t]
-          & buy_mask[:, :end_t]
-          & np.isfinite(p_in) & (p_in > 0.0)
-          & np.isfinite(p_out) & (p_out > 0.0)
-        )
-        with np.errstate(divide="ignore", invalid="ignore"):
-          ret = np.where(ok, p_out / p_in - 1.0, np.nan)
-        mat[:, :end_t] = ret
-      fwd[p] = mat
-
-    step_cc = np.full((n_objs, bars), np.nan, dtype=np.float64)
-    if bars > 1:
-      c0 = close[:, :-1]
-      c1 = close[:, 1:]
-      ok_cc = np.isfinite(c0) & (c0 > 0.0) & np.isfinite(c1) & (c1 > 0.0)
-      with np.errstate(divide="ignore", invalid="ignore"):
-        step_cc[:, 1:] = np.where(ok_cc, c1 / c0 - 1.0, np.nan)
-    step_first = step_cc
-    step_cont = step_cc
-    entry_lag = 1  # first realized return bar for signal at t is bar t+1
 
   return ForwardReturnSet(
     periods=norm_periods,

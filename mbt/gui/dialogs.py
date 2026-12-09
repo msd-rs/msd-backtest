@@ -230,7 +230,7 @@ class ShortcutDialog(tk.Toplevel):
     exec_cb = ttk.Combobox(
       self._bt_frame,
       textvariable=self._exec_mode_var,
-      values=("", "close", "next_open"),
+      values=("", "next_vwap", "next_open"),
       state="readonly",
     )
     exec_cb.grid(row=2, column=1, sticky=tk.EW, pady=3, padx=(0, 12))

@@ -32,6 +32,7 @@ def create_sample_dp(bars: int = 5, objs: list[str] = None):
     "open": prices,
     "close": prices,
     "price": prices,
+    "raw_vwap": prices,
     "bw_price": prices,
     "dividend": np.zeros(total),
     "transfer_shares": np.zeros(total),

@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 from .data_provider import DataProvider
+from .shared.exec_mode import DEFAULT_EXEC_MODE
 import numpy as np
 import logging
 
@@ -701,8 +702,8 @@ class Account:
     self.slippage = slippage
     """group index"""
     self.group = group
-    """execution mode ('close' or 'next_open')"""
-    self.exec_mode: str = "close"
+    """execution mode ('next_vwap' or 'next_open')"""
+    self.exec_mode: str = DEFAULT_EXEC_MODE
 
     s = self.group * dp.bars
     e = s + dp.bars

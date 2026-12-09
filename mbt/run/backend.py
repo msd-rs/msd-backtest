@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 from mbt.strategy import Strategy, PortfolioStrategy
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE
 from typing import Any, IO
 import inspect
 import difflib
@@ -140,7 +141,7 @@ class RunRequest:
     self.benchmark: str = ""
     self.selector: Any = None
     self.warmup_bars: int = 0
-    self.exec_mode: str = "close"
+    self.exec_mode: str = DEFAULT_EXEC_MODE
     self.fin_lookback_days: int | None = None
     self.starts: list[str] | None = None
     self.holdout: str | None = None

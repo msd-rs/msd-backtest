@@ -28,6 +28,7 @@ def test_runner():
       "low": np.tile(np.array([1.0, 2.0, 3.0, 4.0, 5.0]), 2),
       "close": np.tile(np.array([1.0, 2.0, 3.0, 4.0, 5.0]), 2),
       "price": np.tile(np.array([1.0, 2.0, 3.0, 4.0, 5.0]), 2),
+      "raw_vwap": np.tile(np.array([1.0, 2.0, 3.0, 4.0, 5.0]), 2),
       "bw_price": np.tile(np.array([1.0, 2.0, 3.0, 4.0, 5.0]), 2),
       "fw_price": np.tile(np.array([1.0, 2.0, 3.0, 4.0, 5.0]), 2),
       "dividend": np.zeros(10),
@@ -41,7 +42,9 @@ def test_runner():
   run_strategy(dp)
 
   ror = dp.all("ror")
-  ror_v = np.tile([0.0, 0.0, 0.5, 0.5, 0.5], 2)
+  # Bar 1 signal (close==2) buys 300 shares at bar 2 raw_vwap=3.0 (assets=1000 -> ror=0.0);
+  # Bar 2 signal (close==3) sells 300 shares at bar 3 raw_vwap=4.0 (assets=1300 -> ror=0.3).
+  ror_v = np.tile([0.0, 0.0, 0.0, 0.3, 0.3], 2)
   assert np.allclose(ror, ror_v)
 
 
@@ -81,6 +84,7 @@ def test_runner_prepare_and_panel():
       "low": prices,
       "close": prices,
       "price": prices,
+      "raw_vwap": prices,
       "dividend": np.zeros(10),
       "transfer_shares": np.zeros(10),
       "right_shares": np.zeros(10),
@@ -103,14 +107,15 @@ def test_runner_limit_and_next_open():
       ctx.buy(ctx.ts == 1, 1.0)
       ctx.sell(ctx.ts == 2, 1.0)
 
-  # Case 1: Limit-up at bar 1 blocks buy, limit-down at bar 2 blocks sell
+  # Case 1: Limit-up at bar 2 blocks bar 1 buy signal, limit-down at bar 3 blocks bar 2 sell
   dp_limit = DataProvider(
     {
       "ts": np.arange(4),
-      "open": np.array([10.0, 11.0, 9.9, 10.0]),
-      "close": np.array([10.0, 11.0, 9.9, 10.0]),
-      "price": np.array([10.0, 11.0, 9.9, 10.0]),
-      "limited": np.array([0, 1, -1, 0]),
+      "open": np.array([10.0, 10.0, 11.0, 9.9]),
+      "close": np.array([10.0, 10.0, 11.0, 9.9]),
+      "price": np.array([10.0, 10.0, 11.0, 9.9]),
+      "raw_vwap": np.array([10.0, 10.0, 11.0, 9.9]),
+      "limited": np.array([0, 0, 1, -1]),
       "dividend": np.zeros(4),
       "transfer_shares": np.zeros(4),
       "right_shares": np.zeros(4),
@@ -159,6 +164,7 @@ def test_bench_runner(benchmark):
       "low": np.tile(np.arange(BARS, dtype=np.float64), objs),
       "close": np.tile(np.arange(BARS, dtype=np.float64), objs),
       "price": np.tile(np.arange(BARS, dtype=np.float64), objs),
+      "raw_vwap": np.tile(np.arange(BARS, dtype=np.float64), objs),
     },
     objs=[f"a{i}" for i in range(objs)],
   )

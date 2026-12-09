@@ -170,20 +170,21 @@ def test_portfolio_markdown_summary_with_trades():
   from mbt import Fee, PortfolioAccount, PortfolioContext, PortfolioRunner, Strategy
   from mbt.run.report import build_portfolio_report, build_markdown_summary, extract_portfolio_trades
 
-  prices_a = np.array([10.0, 20.0, 20.0, 20.0])
-  prices_b = np.array([10.0, 10.0, 10.0, 30.0])
+  prices_a = np.array([10.0, 10.0, 20.0, 20.0, 20.0])
+  prices_b = np.array([10.0, 10.0, 10.0, 10.0, 30.0])
   prices = np.concatenate([prices_a, prices_b])
 
   dp = DataProvider(
     {
-      "ts": np.tile(np.arange(4), 2),
+      "ts": np.tile(np.arange(5), 2),
       "open": prices,
       "close": prices,
       "price": prices,
-      "dividend": np.zeros(8),
-      "transfer_shares": np.zeros(8),
-      "right_shares": np.zeros(8),
-      "right_price": np.zeros(8),
+      "raw_vwap": prices,
+      "dividend": np.zeros(10),
+      "transfer_shares": np.zeros(10),
+      "right_shares": np.zeros(10),
+      "right_price": np.zeros(10),
     },
     objs=["SH600000", "SZ000001"],
   )
@@ -202,12 +203,12 @@ def test_portfolio_markdown_summary_with_trades():
   trades = extract_portfolio_trades(account=acc)
   assert len(trades) == 2
   assert trades[0]["obj"] == "SH600000"
-  assert trades[0]["entry_bar"] == 1
-  assert trades[0]["exit_bar"] == 2
+  assert trades[0]["entry_bar"] == 2
+  assert trades[0]["exit_bar"] == 3
   assert np.isclose(trades[0]["profit_rate"], 0.0)
 
   assert trades[1]["obj"] == "SZ000001"
-  assert trades[1]["entry_bar"] == 2
+  assert trades[1]["entry_bar"] == 3
   assert trades[1]["exit_date"] == "Holding"
   assert np.isclose(trades[1]["profit_rate"], 2.0)
   assert np.isclose(trades[1]["profit_amount"], 20000.0)
@@ -240,8 +241,8 @@ def test_portfolio_markdown_summary_with_trades():
   # Rebalance Records section
   assert "## Rebalance Records" in md
   assert "| obj | Entry | Exit | Hold profit |" in md
-  assert "| SH600000 | 1 | 2 | 0.00% (0.00) |" in md
-  assert "| SZ000001 | 2 | Holding | +200.00% (+20,000.00) |" in md
+  assert "| SH600000 | 2 | 3 | 0.00% (0.00) |" in md
+  assert "| SZ000001 | 3 | Holding | +200.00% (+20,000.00) |" in md
 
 
 def test_review_cli_trades_and_attribution(tmp_path, monkeypatch, capsys):
@@ -378,14 +379,15 @@ def test_cagr_annual_breakdown_position_utilization_and_fee_metrics():
   n_bars = 10
   ts_arr = np.array([np.datetime64("2024-01-02", "us") + np.timedelta64(i, "D") for i in range(n_bars)])
   # Price doubles each trade cycle so NAV grows ~8x, driving fee_rate (vs initial cash) high
-  prices_a = np.array([10.0, 10.0, 20.0, 20.0, 40.0, 40.0, 80.0, 80.0, 80.0, 80.0])
-  prices_b = np.array([10.0, 10.0, 10.0, 20.0, 20.0, 40.0, 40.0, 80.0, 80.0, 80.0])
+  prices_a = np.array([10.0, 10.0, 10.0, 20.0, 20.0, 40.0, 40.0, 80.0, 80.0, 80.0])
+  prices_b = np.array([10.0, 10.0, 10.0, 10.0, 20.0, 20.0, 40.0, 40.0, 80.0, 80.0])
   dp = DataProvider(
     {
       "ts": np.tile(ts_arr, 2),
       "open": np.concatenate([prices_a, prices_b]),
       "close": np.concatenate([prices_a, prices_b]),
       "price": np.concatenate([prices_a, prices_b]),
+      "raw_vwap": np.concatenate([prices_a, prices_b]),
       "bw_price": np.concatenate([prices_a, prices_b]),
       "dividend": np.zeros(2 * n_bars),
       "transfer_shares": np.zeros(2 * n_bars),

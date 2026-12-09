@@ -25,6 +25,12 @@ from .account import (
 from .data_provider import DataProvider
 from .select.panel import Panel
 from .select.selector import Selector, SelectorDataProvider
+from .shared.exec_mode import (
+  DEFAULT_EXEC_MODE,
+  resolve_deal_prices,
+  resolve_limited_array,
+  validate_exec_mode,
+)
 from .strategy import Context, Strategy, PortfolioStrategy
 
 
@@ -131,7 +137,7 @@ class PortfolioAccount:
     self._records: list[PortfolioRecord] | None = []
     self._trades_raw: dict[str, np.ndarray] | None = None
     self._engine: PortfolioEngine | None = None
-    self.exec_mode: str = "close"
+    self.exec_mode: str = DEFAULT_EXEC_MODE
     self.pending_signals: list[dict] = []
 
     self.groups = dp.groups
@@ -451,7 +457,7 @@ class PortfolioAccount:
       Dictionary containing date, exec_mode, total_assets, cash, market_value,
       position_ratio, daily_ror, total_ror, holdings, trades, and pending_signals.
     """
-    exec_mode = getattr(self, "exec_mode", "close")
+    exec_mode = getattr(self, "exec_mode", DEFAULT_EXEC_MODE)
     if self.bars <= 0:
       return {
         "bar": -1,
@@ -1371,12 +1377,11 @@ class PortfolioRunner:
     self,
     account: PortfolioAccount,
     /,
-    exec_mode: str = "close",
+    exec_mode: str = DEFAULT_EXEC_MODE,
     check_limit: bool = True,
     tolerance: float = 0.0,
   ):
-    if exec_mode not in ("close", "next_open"):
-      raise ValueError(f"unsupported exec_mode: {exec_mode}, expected 'close' or 'next_open'")
+    validate_exec_mode(exec_mode)
     if tolerance > 0.0:
       account.tolerance = float(tolerance)
     account.exec_mode = exec_mode
@@ -1397,21 +1402,8 @@ class PortfolioRunner:
 
     prices = np.ascontiguousarray(dp.all("price"), dtype=np.float64)
     self.ctx._prices_contig = prices
-    if self.exec_mode == "next_open":
-      if "raw_open" in dp.data:
-        deal_prices_all = np.ascontiguousarray(dp.all("raw_open"), dtype=np.float64)
-      elif "open" in dp.data:
-        deal_prices_all = np.ascontiguousarray(dp.all("open"), dtype=np.float64)
-      else:
-        deal_prices_all = prices
-    else:
-      deal_prices_all = prices
-
-    limited_all = (
-      np.ascontiguousarray(np.nan_to_num(dp.all("limited"), nan=0.0), dtype=np.int32)
-      if (self.check_limit and "limited" in dp.data)
-      else None
-    )
+    deal_prices_all = resolve_deal_prices(dp.data, self.exec_mode)
+    limited_all = resolve_limited_array(dp.data, self.exec_mode, check_limit=self.check_limit)
     fw_prices_all = (
       np.ascontiguousarray(dp.all("close"), dtype=np.float64)
       if "close" in dp.data
@@ -1455,7 +1447,6 @@ class PortfolioRunner:
     offsets = self.ctx._group_offsets
     ts_list = acc.dates.tolist()
     warmup_b = int(getattr(dp, "warmup_bars", 0))
-    is_next_open = self.exec_mode == "next_open"
     has_tw = self.ctx._has_target_weights
     tw_all = self.ctx.target_weights
     tol_all = self.ctx.target_tolerances
@@ -1488,7 +1479,7 @@ class PortfolioRunner:
           )
           strategy.execute(self.ctx)
 
-          sig_i = i - 1 if is_next_open else i
+          sig_i = i - 1
           skip_trade = sig_i < 0 or i < warmup_b
           if not skip_trade and has_tw[sig_i]:
             tw_bar = tw_all[sig_i]
@@ -1541,8 +1532,8 @@ class PortfolioRunner:
   def _extract_pending_signals(
     self, dp: DataProvider, acc: PortfolioAccount, offsets: np.ndarray, prices: np.ndarray
   ) -> list[dict]:
-    """Extract unexecuted signals generated on the final bar when exec_mode == 'next_open'."""
-    if self.exec_mode != "next_open" or dp.bars <= 0:
+    """Extract unexecuted signals generated on the final bar for next-bar execution modes."""
+    if dp.bars <= 0:
       return []
     last_i = dp.bars - 1
     warmup_b = getattr(dp, "warmup_bars", 0)

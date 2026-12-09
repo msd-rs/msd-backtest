@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable
 from mbt.account import Operation, Position
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE
 import numpy as np
 
 if TYPE_CHECKING:
@@ -233,9 +234,11 @@ class Strategy:
     portfolio: If True, indicates this strategy operates in shared-cash portfolio mode
       using `PortfolioRunner` and `PortfolioAccount`. Default False.
     exec_mode: Execution mode for order matching:
-      - "close" (default): orders are matched against the same bar's close price.
-      - "next_open": signals generated at bar T's close are matched against bar T+1's open price,
-        faithfully simulating real-world next-day market opening execution.
+      - "next_vwap" (default): signals generated at bar T's close are matched against bar T+1's
+        unadjusted VWAP (`raw_vwap = amount / volume`), using one-word / VWAP-pinned limit masks
+        (`limited_vwap`) when available.
+      - "next_open": signals generated at bar T's close are matched against bar T+1's open price
+        (`raw_open`), using open-auction limit masks (`limited_open`) when available.
     fin_fields: List of financial field names (e.g. ['f001', 'f205']) to query from
       `stock_financial`. If None or empty (default), financial queries are skipped
       to save memory and prevent accidental memory exhaustion.
@@ -258,7 +261,7 @@ class Strategy:
   """
 
   portfolio: bool = False
-  exec_mode: str = "close"
+  exec_mode: str = DEFAULT_EXEC_MODE
   fin_fields: list[str] | None = None
   fin_only_year: bool = False
   fin_lookback_days: int | None = None

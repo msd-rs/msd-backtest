@@ -142,13 +142,21 @@ class MyStrategy(mbt.Strategy):
   assert req.warmup_bars == 5
   assert req.fin_lookback_days == 900
 
-  # Override via CLI flag --exec-mode close
+  # Override via CLI flag --exec-mode next_vwap
+  monkeypatch.setattr(
+    "sys.argv",
+    ["cli.py", str(strat_file), "-s", "SH600000", "-b", "2024-01-01", "--exec-mode", "next_vwap"],
+  )
+  req2, _, _, _ = parse_args()
+  assert req2.exec_mode == "next_vwap"
+
+  # Removed --exec-mode close must fail fast
   monkeypatch.setattr(
     "sys.argv",
     ["cli.py", str(strat_file), "-s", "SH600000", "-b", "2024-01-01", "--exec-mode", "close"],
   )
-  req2, _, _, _ = parse_args()
-  assert req2.exec_mode == "close"
+  with pytest.raises(SystemExit):
+    parse_args()
 
 
 def test_selector_lifecycle_and_context():

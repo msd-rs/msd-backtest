@@ -97,7 +97,7 @@ uv run python -m mbt.factor strategy/demo_factor.py \
    - A dynamic **causality probe** runs by default: it truncates the panel at historical probe bars, re-runs `compute()`, and fails fast if any value changes when future bars are removed.
    - Use `^` (not `**`) for exponentiation in expressions.
 3. **A-Share Tradability & Non-Inflating Quantile Returns**:
-   - Default `--entry next_open` aligns signal at bar `t` close with entry at bar `t+1` open (matching `PortfolioStrategy(exec_mode="next_open")`) and excludes suspended & limit-up (`limited == 1`) entries.
+   - Default `--entry next_vwap` aligns signal at bar `t` close with entry at bar `t+1` VWAP (matching `PortfolioStrategy(exec_mode="next_vwap")`) and excludes suspended & limit-up (`limited_vwap == 1` / `limited == 1`) entries; `--entry next_open` uses `limited_open == 1`.
    - Quantile NAV curves use overlapping equal-weight **tranches** (`1/p` capital rolled daily) so multi-day periods (`5d`, `10d`, `20d`) never suffer overlapping compounding inflation.
 4. **Engineering & Performance Guardrails**:
    - Set `warmup_bars` to cover the **longest** rolling lookback across all factors (including monthly windows, e.g., 36-month rolling regression needs `warmup_bars >= 750`).
@@ -117,7 +117,7 @@ uv run python -m mbt.factor strategy/demo_factor.py \
 | `--periods` | `1,5,10,20` | Forward return holding horizons (bars) |
 | `--primary-period` | `5` | Primary horizon for quantile, annual, holdout, and overview panels |
 | `--quantiles` | `5` | Number of cross-sectional quantile groups (e.g. 5 or 10) |
-| `--entry` | `next_open` | Alignment mode: `next_open`, `open_close` (`al.FRET`), or `close` |
+| `--entry` | `next_vwap` | Alignment mode: `next_vwap` (default), `next_open`, or `open_close` (`al.FRET`) |
 | `--winsorize` | `none` | Outlier clipping: `none`, `mad`, `sigma`, `percentile` |
 | `--neutralize` | `none` | Neutralization: `none`, `industry`, `mktcap`, or `industry,mktcap` |
 | `--standardize` | `none` | Cross-sectional scaling: `none`, `zscore`, `rank` |

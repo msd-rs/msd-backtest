@@ -50,6 +50,8 @@ def _make_monotone_panel(n_objs: int = 20, bars: int = 60) -> tuple[Panel, np.nd
       "raw_high": high,
       "raw_low": low,
       "raw_close": close,
+      "vwap": close,
+      "raw_vwap": close,
       "volume": vol,
       "amount": vol * close,
       "total_shares": np.full((n_objs, bars), 1e8, dtype=np.float64),
@@ -126,6 +128,8 @@ def test_tranche_portfolio_has_no_overlapping_compounding_inflation():
       "low": open_,
       "close": close,
       "raw_close": close,
+      "vwap": close,
+      "raw_vwap": close,
       "volume": np.full((n_objs, bars), 1e6),
       "limited": np.zeros((n_objs, bars), dtype=np.int32),
     },
@@ -162,9 +166,14 @@ def test_entry_modes_limit_mask_cost_drag_holdout_industry_and_multifactor():
   assert np.isnan(fwd_excl.forward_returns[1][19, 9])
   assert np.isfinite(fwd_incl.forward_returns[1][19, 9])
 
-  # Close entry mode
-  fwd_close = compute_forward_returns(panel_lim, periods=(5,), entry="close")
-  assert np.isfinite(fwd_close.forward_returns[5][0, 0])
+  # Default next_vwap entry mode + rejected 'close' mode
+  fwd_vwap = compute_forward_returns(panel_lim, periods=(5,))
+  assert fwd_vwap.entry == "next_vwap"
+  assert np.isnan(fwd_vwap.forward_returns[5][19, 9])
+  assert np.isfinite(fwd_vwap.forward_returns[5][0, 0])
+
+  with pytest.raises(ValueError, match="removed"):
+    compute_forward_returns(panel_lim, periods=(5,), entry="close")
 
   # Multi-factor evaluation with holdout, cost drag, and industry breakdown
   rng = np.random.default_rng(123)
@@ -232,6 +241,8 @@ def test_factor_evaluation_performance_baseline():
       "low": np.minimum(open_, close) * 0.99,
       "close": close,
       "raw_close": close,
+      "vwap": close,
+      "raw_vwap": close,
       "volume": vol,
       "total_shares": np.full((n_objs, bars), 1e8),
       "limited": np.zeros((n_objs, bars), dtype=np.int32),
@@ -265,10 +276,10 @@ def test_factor_evaluation_performance_baseline():
 
 
 def test_discrete_rebalance_buy_and_hold_drift_turnover_and_cost():
-  # 4 stocks, 5 bars; entry="close" (entry_lag=1 -> d_start = s + 1)
-  # Bar 0->1: stock 2 doubles (+100%), stock 3 flat (0%) -> Q2=[2,3] drift from [0.5,0.5] to [2/3,1/3]
-  # Bar 1->2: stock 2 flat (0%), stock 3 +50% -> Q2 return = (1/3)*0.5 = 1/6, weight drifts to [4/7, 3/7]
-  # Rebalance at s=2 -> d_start=3: Q2 stays [2,3] -> turnover T_1 = 0.5*(|0.5-4/7|+|0.5-3/7|) = 1/14
+  # 4 stocks, 5 bars; entry="next_vwap" (entry_lag=1 -> d_start = s + 1, step at d is vwap[d+1]/vwap[d]-1)
+  # Bar 1->2: stock 2 doubles (+100%), stock 3 flat (0%) -> Q2=[2,3] drift from [0.5,0.5] to [2/3,1/3]
+  # Bar 2->3: stock 2 flat (0%), stock 3 +50% -> Q2 return = (1/3)*0.5 = 1/6, weight drifts to [4/7, 3/7]
+  # Rebalance at s=2 -> d_start=3 (bar 3->4): Q2 stays [2,3] -> turnover T_1 = 0.5*(|0.5-4/7|+|0.5-3/7|) = 1/14
   dates = np.array(
     [
       np.datetime64("2024-01-02"),
@@ -278,20 +289,22 @@ def test_discrete_rebalance_buy_and_hold_drift_turnover_and_cost():
       np.datetime64("2024-01-08"),
     ]
   )
-  close = np.array([
+  vwap = np.array([
     [10.0, 10.0, 10.0, 10.0, 10.0],
     [10.0, 10.0, 10.0, 10.0, 10.0],
-    [10.0, 20.0, 20.0, 20.0, 20.0],
-    [10.0, 10.0, 15.0, 15.0, 15.0],
+    [10.0, 10.0, 20.0, 20.0, 20.0],
+    [10.0, 10.0, 10.0, 15.0, 15.0],
   ], dtype=np.float64)
   panel = Panel(
     {
       "ts": np.tile(dates, (4, 1)),
-      "open": close.copy(),
-      "high": close.copy(),
-      "low": close.copy(),
-      "close": close.copy(),
-      "raw_close": close.copy(),
+      "open": vwap.copy(),
+      "high": vwap.copy(),
+      "low": vwap.copy(),
+      "close": vwap.copy(),
+      "raw_close": vwap.copy(),
+      "vwap": vwap.copy(),
+      "raw_vwap": vwap.copy(),
       "volume": np.full((4, 5), 1e6, dtype=np.float64),
       "limited": np.zeros((4, 5), dtype=np.int32),
     },
@@ -299,7 +312,7 @@ def test_discrete_rebalance_buy_and_hold_drift_turnover_and_cost():
     5,
   )
   factor_mat = np.repeat(np.array([[1.0], [2.0], [3.0], [4.0]]), 5, axis=1)
-  fwd_set = compute_forward_returns(panel, periods=(1, 2), entry="close", exclude_limit=False)
+  fwd_set = compute_forward_returns(panel, periods=(1, 2), entry="next_vwap", exclude_limit=False)
 
   dr_zero_cost = compute_discrete_rebalance_analysis(
     dates,
@@ -349,6 +362,8 @@ def test_discrete_rebalance_month_and_phase_robustness():
       "low": np.minimum(open_, close) * 0.995,
       "close": close,
       "raw_close": close,
+      "vwap": close,
+      "raw_vwap": close,
       "volume": np.full((n_objs, bars), 1e6),
       "limited": np.zeros((n_objs, bars), dtype=np.int32),
     },

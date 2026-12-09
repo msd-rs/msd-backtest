@@ -267,7 +267,7 @@ def execute_spec(spec: dict[str, Any]) -> dict[str, Any]:
   exec_mode = (
     exec_mode_override
     or kv_kwargs.get("exec_mode")
-    or getattr(req.strategy, "exec_mode", "close")
+    or getattr(req.strategy, "exec_mode", "next_vwap")
   )
   fin_lookback_days = kv_kwargs.get("fin_lookback_days") or getattr(
     req.strategy, "fin_lookback_days", None

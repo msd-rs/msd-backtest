@@ -44,7 +44,7 @@ from mbt.factor.preprocess import (
   preprocess_factor,
 )
 from mbt.factor.report import FactorReport, MultiFactorReport
-from mbt.factor.returns import compute_forward_returns
+from mbt.factor.returns import DEFAULT_ENTRY_MODE, compute_forward_returns
 from mbt.select.panel import Panel
 
 logger = logging.getLogger("factor")
@@ -84,6 +84,24 @@ def _benchmark_daily_returns(
   benchmark_open: np.ndarray | None,
   entry: str,
 ) -> np.ndarray | None:
+  if entry == "next_vwap":
+    # Never use index amount/volume (which is average per-share price, not index points).
+    # Use open/close mid-price proxy when available (else close) aligned to [d, d+1] holding step.
+    base_arr = (
+      0.5 * (np.asarray(benchmark_open, dtype=np.float64) + np.asarray(benchmark_close, dtype=np.float64))
+      if (benchmark_open is not None and benchmark_close is not None)
+      else (np.asarray(benchmark_close, dtype=np.float64) if benchmark_close is not None else None)
+    )
+    if base_arr is None:
+      return None
+    out = np.full(len(base_arr), np.nan, dtype=np.float64)
+    if len(base_arr) > 1:
+      p0, p1 = base_arr[:-1], base_arr[1:]
+      ok = np.isfinite(p0) & (p0 > 0.0) & np.isfinite(p1) & (p1 > 0.0)
+      with np.errstate(divide="ignore", invalid="ignore"):
+        out[:-1] = np.where(ok, p1 / p0 - 1.0, np.nan)
+    return out
+
   if entry == "next_open" and benchmark_open is not None:
     arr = np.asarray(benchmark_open, dtype=np.float64)
     out = np.full(len(arr), np.nan, dtype=np.float64)
@@ -388,7 +406,7 @@ def evaluate_panel(
   periods: Sequence[int] = (1, 5, 10, 20),
   primary_period: int | None = None,
   quantiles: int = 5,
-  entry: str = "next_open",
+  entry: str = DEFAULT_ENTRY_MODE,
   exclude_limit: bool = True,
   min_listed_days: int = 0,
   winsorize: str = "none",
@@ -418,8 +436,8 @@ def evaluate_panel(
     primary_period: Highlighted period for quantile tables, annual/holdout breakdowns,
       and multi-factor leaderboards. Defaults to ``5`` when present.
     quantiles: Number of cross-sectional buckets (default 5).
-    entry: Execution alignment (``"next_open"``, ``"open_close"``, or ``"close"``).
-    exclude_limit: Exclude limit-up bars (``limited == 1``) from entry tradability.
+    entry: Execution alignment (``"next_vwap"``, ``"next_open"``, or ``"open_close"``).
+    exclude_limit: Exclude limit-up bars (``limited_vwap``/``limited_open``/``limited == 1``) from entry tradability.
     min_listed_days: Exclude stocks with fewer than this many prior valid bars.
     winsorize: Cross-sectional winsorization method (``"none"``, ``"mad"``, ``"sigma"``, ``"percentile"``).
     standardize: Cross-sectional standardization (``"none"``, ``"zscore"``, ``"rank"``).
@@ -688,7 +706,7 @@ def evaluate_factor(
   periods: Sequence[int] = (1, 5, 10, 20),
   primary_period: int | None = None,
   quantiles: int = 5,
-  entry: str = "next_open",
+  entry: str = DEFAULT_ENTRY_MODE,
   exclude_limit: bool = True,
   min_listed_days: int = 0,
   winsorize: str = "none",

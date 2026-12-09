@@ -6,6 +6,7 @@ import dataclasses
 from typing import Any
 from mbt import Account
 from mbt import DataProvider
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE
 import polars as pl
 import numpy as np
 
@@ -67,6 +68,208 @@ def _calc_cagr(profit: float, n_bars: int) -> float:
   if final_eq <= 0.0:
     return -1.0
   return float(final_eq ** (252.0 / max(1, n_bars)) - 1.0)
+
+
+def _finalize_liquidity_stats(
+  ratios: list[float],
+  sum_ratios: float,
+  worst_trade: dict[str, Any] | None,
+  warn_threshold: float,
+  high_threshold: float,
+) -> dict[str, Any] | None:
+  if not ratios:
+    return None
+  arr = np.asarray(ratios, dtype=np.float64)
+  n = int(arr.size)
+  return {
+    "evaluated_trades": n,
+    "warn_threshold": float(warn_threshold),
+    "high_threshold": float(high_threshold),
+    "warn_count": int(np.count_nonzero(arr > warn_threshold)),
+    "high_count": int(np.count_nonzero(arr > high_threshold)),
+    "max_participation_ratio": float(np.round(float(np.max(arr)), 6)),
+    "mean_participation_ratio": float(np.round(sum_ratios / n, 6)),
+    "worst_trade": worst_trade,
+  }
+
+
+def _compute_account_liquidity(
+  dp: DataProvider,
+  acc: Account,
+  group_idx: int,
+  warmup_bars: int,
+  *,
+  warn_threshold: float = 0.05,
+  high_threshold: float = 0.10,
+) -> dict[str, Any] | None:
+  """Evaluate per-trade market turnover participation for a single Account."""
+  if not hasattr(dp, "data") or "amount" not in dp.data or dp.bars <= 0:
+    return None
+  amount_arr = np.asarray(dp.data["amount"], dtype=np.float64)
+  if amount_arr.size < (group_idx + 1) * dp.bars:
+    return None
+  dates = getattr(dp, "dates", None)
+  obj = dp.objs[group_idx] if (hasattr(dp, "objs") and group_idx < len(dp.objs)) else str(group_idx)
+  ratios: list[float] = []
+  sum_ratios = 0.0
+  max_ratio = -1.0
+  worst_trade: dict[str, Any] | None = None
+
+  raw_trades = getattr(acc, "_raw_trades", None)
+  if raw_trades is not None:
+    t_dict, st, en = raw_trades
+    t_bars = t_dict["bar"]
+    t_acts = t_dict["action"]
+    t_sh = t_dict["shares"]
+    t_dp = t_dict["deal_price"]
+    t_ts = t_dict.get("ts")
+    for k in range(st, en):
+      bar = int(t_bars[k])
+      if bar < warmup_bars or bar >= dp.bars:
+        continue
+      act = int(t_acts[k])
+      if act not in (1, 2):
+        continue
+      trade_amt = float(t_sh[k]) * float(t_dp[k])
+      mkt_amt = float(amount_arr[group_idx * dp.bars + bar])
+      if np.isfinite(mkt_amt) and mkt_amt > 0.0 and np.isfinite(trade_amt) and trade_amt > 0.0:
+        ratio = trade_amt / mkt_amt
+        ratios.append(ratio)
+        sum_ratios += ratio
+        if ratio > max_ratio:
+          max_ratio = ratio
+          ts_val = int(t_ts[k]) if t_ts is not None else bar
+          worst_trade = {
+            "obj": obj,
+            "bar": bar,
+            "date": _format_date(bar, ts_val, dates),
+            "action": "BUY" if act == 1 else "SELL",
+            "trade_amount": float(round(trade_amt, 2)),
+            "market_amount": float(round(mkt_amt, 2)),
+            "ratio": float(round(ratio, 6)),
+          }
+    return _finalize_liquidity_stats(ratios, sum_ratios, worst_trade, warn_threshold, high_threshold)
+
+  records = getattr(acc, "_records", None) or []
+  for rec in records:
+    bar = int(getattr(rec, "ts", -1))
+    if bar < warmup_bars or bar >= dp.bars:
+      continue
+    op = getattr(rec, "operation", None)
+    if op is None or op.action not in (1, 2) or op.position is None:
+      continue
+    trade_amt = float(op.position.shares) * float(op.position.raw_cost_price)
+    mkt_amt = float(amount_arr[group_idx * dp.bars + bar])
+    if np.isfinite(mkt_amt) and mkt_amt > 0.0 and np.isfinite(trade_amt) and trade_amt > 0.0:
+      ratio = trade_amt / mkt_amt
+      ratios.append(ratio)
+      sum_ratios += ratio
+      if ratio > max_ratio:
+        max_ratio = ratio
+        worst_trade = {
+          "obj": obj,
+          "bar": bar,
+          "date": _format_date(bar, bar, dates),
+          "action": "BUY" if op.action == 1 else "SELL",
+          "trade_amount": float(round(trade_amt, 2)),
+          "market_amount": float(round(mkt_amt, 2)),
+          "ratio": float(round(ratio, 6)),
+        }
+  return _finalize_liquidity_stats(ratios, sum_ratios, worst_trade, warn_threshold, high_threshold)
+
+
+def _compute_portfolio_liquidity(
+  dp: DataProvider,
+  records: list[Any],
+  warmup_bars: int = 0,
+  *,
+  warn_threshold: float = 0.05,
+  high_threshold: float = 0.10,
+) -> dict[str, Any] | None:
+  """Evaluate per-trade market turnover participation for portfolio records."""
+  if not records or not hasattr(dp, "data") or "amount" not in dp.data or dp.bars <= 0:
+    return None
+  amount_arr = np.asarray(dp.data["amount"], dtype=np.float64)
+  dates = getattr(dp, "dates", None)
+  ratios: list[float] = []
+  sum_ratios = 0.0
+  max_ratio = -1.0
+  worst_trade: dict[str, Any] | None = None
+
+  for rec in records:
+    bar = int(getattr(rec, "bar", -1))
+    g = int(getattr(rec, "group", -1))
+    if bar < warmup_bars or bar >= dp.bars or g < 0 or g >= dp.groups:
+      continue
+    idx = g * dp.bars + bar
+    if idx >= amount_arr.size:
+      continue
+    trade_amt = float(getattr(rec, "amount", 0.0))
+    if trade_amt <= 0.0:
+      trade_amt = float(getattr(rec, "shares", 0.0)) * float(getattr(rec, "deal_price", 0.0))
+    mkt_amt = float(amount_arr[idx])
+    if np.isfinite(mkt_amt) and mkt_amt > 0.0 and np.isfinite(trade_amt) and trade_amt > 0.0:
+      ratio = trade_amt / mkt_amt
+      ratios.append(ratio)
+      sum_ratios += ratio
+      if ratio > max_ratio:
+        max_ratio = ratio
+        worst_trade = {
+          "obj": str(getattr(rec, "obj", g)),
+          "bar": bar,
+          "date": _format_date(bar, int(getattr(rec, "ts", bar)), dates),
+          "action": str(getattr(rec, "action", "")),
+          "trade_amount": float(round(trade_amt, 2)),
+          "market_amount": float(round(mkt_amt, 2)),
+          "ratio": float(round(ratio, 6)),
+        }
+  return _finalize_liquidity_stats(ratios, sum_ratios, worst_trade, warn_threshold, high_threshold)
+
+
+def compute_liquidity_diagnostics(
+  reports: list[Report],
+  account: Any = None,
+  *,
+  warn_threshold: float = 0.05,
+  high_threshold: float = 0.10,
+) -> dict[str, Any] | None:
+  """Aggregate trade turnover participation diagnostics across reports or account records."""
+  diags = [
+    d for r in reports
+    if isinstance((d := getattr(r, "liquidity_diagnostics", None)), dict)
+    and int(d.get("evaluated_trades", 0)) > 0
+  ]
+  if diags:
+    total_tr = sum(int(d["evaluated_trades"]) for d in diags)
+    warn_cnt = sum(int(d.get("warn_count", 0)) for d in diags)
+    high_cnt = sum(int(d.get("high_count", 0)) for d in diags)
+    weighted_sum = sum(
+      float(d.get("mean_participation_ratio", 0.0)) * int(d["evaluated_trades"])
+      for d in diags
+    )
+    max_d = max(diags, key=lambda d: float(d.get("max_participation_ratio", 0.0)))
+    return {
+      "evaluated_trades": total_tr,
+      "warn_threshold": float(diags[0].get("warn_threshold", warn_threshold)),
+      "high_threshold": float(diags[0].get("high_threshold", high_threshold)),
+      "warn_count": warn_cnt,
+      "high_count": high_cnt,
+      "max_participation_ratio": float(max_d.get("max_participation_ratio", 0.0)),
+      "mean_participation_ratio": float(round(weighted_sum / total_tr, 6)) if total_tr > 0 else 0.0,
+      "worst_trade": max_d.get("worst_trade"),
+    }
+
+  if account is not None and hasattr(account, "records") and getattr(account, "dp", None) is not None:
+    dp_ref = account.dp
+    w = max(0, int(getattr(dp_ref, "warmup_bars", 0)))
+    return _compute_portfolio_liquidity(
+      dp_ref,
+      getattr(account, "records", []) or [],
+      warmup_bars=w,
+      warn_threshold=warn_threshold,
+      high_threshold=high_threshold,
+    )
+  return None
 
 
 def _extract_years_array(dates: np.ndarray) -> np.ndarray | None:
@@ -265,6 +468,7 @@ class Report:
   dp: Any = dataclasses.field(default=None, repr=False)
   pool_size: int = 0
   traded_objs_count: int = 0
+  liquidity_diagnostics: dict[str, Any] | None = None
   
 
   def __init__(self, obj: str, dp: DataProvider , account: Account ):
@@ -906,6 +1110,7 @@ def build_report(
     r.dp = None
     r.pool_size = 0
     r.traded_objs_count = 0
+    r.liquidity_diagnostics = _compute_account_liquidity(dp, accounts[i], i, slice_start)
     reports.append(r)
 
   return reports
@@ -1335,6 +1540,7 @@ def build_portfolio_report(
     else 0.0
   )
   r.annual_breakdown = compute_annual_breakdown(r)
+  r.liquidity_diagnostics = _compute_portfolio_liquidity(dp, r.records, warmup_bars=w)
 
   return [r]
 
@@ -1355,6 +1561,8 @@ def build_json_report(reports: list[Report]) -> dict:
       d["annual_breakdown"] = report.annual_breakdown
     if getattr(report, "diagnostics", None):
       d["diagnostics"] = report.diagnostics
+    if getattr(report, "liquidity_diagnostics", None):
+      d["liquidity_diagnostics"] = report.liquidity_diagnostics
     data[report.obj] = d
   return data
 
@@ -1407,16 +1615,21 @@ def build_markdown_summary(
     or bool(getattr(reports[0], "records", None))
   )
   pool_note = " (Pool Buy&Hold)" if is_portfolio else ""
-  exec_mode = getattr(account, "exec_mode", "close") if account else "close"
-  exec_info = f" | **Exec Mode**: `{exec_mode}`" if exec_mode != "close" else ""
+  exec_mode = getattr(r0_acc, "exec_mode", DEFAULT_EXEC_MODE) if r0_acc else DEFAULT_EXEC_MODE
+  slippage = float(getattr(r0_acc, "slippage", 0.0)) if r0_acc else 0.0
+  exec_info = f" | **Exec Mode**: `{exec_mode}` | **Slippage**: `{slippage:.2%}`"
 
   if is_portfolio:
     r0 = reports[0]
     pool_sz = getattr(r0, "pool_size", total)
     traded_cnt = getattr(r0, "traded_objs_count", active)
-    objs_line = f"- **Mode**: Portfolio (Shared Cash){exec_info} | **Pool Size**: {pool_sz} | **Active (Traded Objs)**: {traded_cnt} ({traded_cnt / pool_sz * 100:.2f}%)" if pool_sz > 0 else f"- **Total Objs**: {total}{exec_info} | **Active (Traded)**: {active}"
+    objs_line = (
+      f"- **Mode**: Portfolio (Shared Cash) | **Pool Size**: {pool_sz} | **Active (Traded Objs)**: {traded_cnt} ({traded_cnt / pool_sz * 100:.2f}%){exec_info}"
+      if pool_sz > 0
+      else f"- **Total Objs**: {total} | **Active (Traded)**: {active}{exec_info}"
+    )
   else:
-    objs_line = f"- **Total Objs**: {total}{exec_info} | **Active (Traded)**: {active} ({active / total * 100:.2f}%)"
+    objs_line = f"- **Total Objs**: {total} | **Active (Traded)**: {active} ({active / total * 100:.2f}%){exec_info}"
 
   lines = [
     "# Backtest Summary",
@@ -1447,6 +1660,26 @@ def build_markdown_summary(
         f"> **{no_cash_signals:,} buy signals rejected (`BUY_NO_CASH`)** vs {buy_fills:,} filled buys{cash_hint}. "
         "Order budget may be smaller than 1 lot (`unit * price`); increase `-c/--cash` or `buy_percent`.",
       ])
+
+  liq_diag = compute_liquidity_diagnostics(reports, account=r0_acc)
+  if liq_diag and liq_diag.get("warn_count", 0) > 0:
+    worst = liq_diag.get("worst_trade") or {}
+    worst_detail = (
+      f" (`{worst['obj']}` {worst['action']} on {worst['date']}: "
+      f"{worst['trade_amount']:,.0f} vs market {worst['market_amount']:,.0f})"
+      if worst
+      else ""
+    )
+    high_cnt = int(liq_diag.get("high_count", 0))
+    high_note = f" ({high_cnt:,} exceeded 10.0%)" if high_cnt > 0 else ""
+    lines.extend([
+      "",
+      "> [!WARNING]",
+      f"> **Liquidity Participation Warning**: {liq_diag['warn_count']:,} / {liq_diag['evaluated_trades']:,} "
+      f"trade(s) exceeded 5.0% of daily market turnover{high_note}. "
+      f"Max participation: **{liq_diag['max_participation_ratio']:.2%}**{worst_detail}. "
+      "Reduce `-c/--cash` or add liquidity/capacity constraints.",
+    ])
 
   if total == 1:
     r = reports[0]
@@ -1496,6 +1729,12 @@ def build_markdown_summary(
       f"| trade_count | {r.trade_count} |",
       f"| rebalance_count | {getattr(r, 'rebalance_count', r.trade_count)} |",
     ])
+    if liq_diag and liq_diag.get("evaluated_trades", 0) > 0:
+      lines.append(f"| max_turnover_participation | {liq_diag['max_participation_ratio']:.2%} |")
+      if liq_diag.get("warn_count", 0) > 0:
+        lines.append(
+          f"| liquidity_warn_trades (>5%) | {liq_diag['warn_count']} / {liq_diag['evaluated_trades']} |"
+        )
 
     annual = getattr(r, "annual_breakdown", None) or compute_annual_breakdown(r)
     if annual:

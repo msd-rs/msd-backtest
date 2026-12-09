@@ -23,6 +23,7 @@ def test_benchmark_not_at_index_zero():
       "open": prices.copy(),
       "close": prices.copy(),
       "price": prices.copy(),
+      "raw_vwap": prices.copy(),
       "bw_price": prices.copy(),
       "ts": np.tile(
         np.array(

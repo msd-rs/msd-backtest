@@ -15,9 +15,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from mbt.select.selector import Selector, StaticSelector
-from mbt.strategy import PortfolioStrategy, Strategy
-
 RUN_MODE_SELECT = "select"
 RUN_MODE_TIMING = "timing"
 RUN_MODE_PORTFOLIO = "portfolio"
@@ -359,6 +356,8 @@ def _inspect_via_ast(abs_path: str, source: str) -> StrategyMetadata | None:
 def _inspect_via_import(abs_path: str) -> StrategyMetadata:
   from mbt.factor.expr import ExpressionFactor
   from mbt.factor.factor import Factor
+  from mbt.select.selector import Selector, StaticSelector
+  from mbt.strategy import PortfolioStrategy, Strategy
 
   dir_path = os.path.dirname(abs_path)
   if dir_path not in sys.path:

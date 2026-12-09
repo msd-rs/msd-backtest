@@ -36,6 +36,7 @@ from mbt.run.msd import load_data, find_date_index
 from mbt.select import MsdSelectorDataProvider
 from mbt.select.cli import load_selector, try_load_selector, parse_args as parse_kv_args
 from mbt.notify import load_notify_config, send_notifications
+from mbt.shared.exec_mode import DEFAULT_EXEC_MODE, VALID_EXEC_MODES, validate_exec_mode
 import mbt.shared.stocks
 import logging
 from typing import Any, Tuple
@@ -212,9 +213,9 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
   parser.add_argument(
     "--exec-mode",
     type=str,
-    choices=["close", "next_open"],
+    choices=list(VALID_EXEC_MODES),
     default=None,
-    help="execution mode: 'close' (same-bar close) or 'next_open' (next-bar open)",
+    help="execution mode: 'next_vwap' (default, next-bar VWAP) or 'next_open' (next-bar open)",
   )
   parser.add_argument(
     "--starts",
@@ -435,10 +436,10 @@ def parse_args() -> Tuple[RunRequest, str, str, Fee]:
   )
   req.selector = selector
   req.warmup_bars = int(args.warmup_bars or getattr(req.strategy, "warmup_bars", 0))
-  req.exec_mode = (
+  req.exec_mode = validate_exec_mode(
     args.exec_mode
     or (kv_kwargs.get("exec_mode") if kv_kwargs else None)
-    or getattr(req.strategy, "exec_mode", "close")
+    or getattr(req.strategy, "exec_mode", DEFAULT_EXEC_MODE)
   )
   req.fin_lookback_days = (
     args.fin_lookback_days
@@ -650,7 +651,7 @@ def run_single_period(
   start: str,
   end: str,
   warmup_bars: int = 0,
-  exec_mode: str = "close",
+  exec_mode: str = DEFAULT_EXEC_MODE,
   fin_lookback_days: int | None = None,
 ) -> tuple[list[Report], DataProvider, Any]:
   """Execute a backtest run for a single time period [start, end].
@@ -662,7 +663,7 @@ def run_single_period(
     start: Start date of trading.
     end: End date of trading.
     warmup_bars: Number of warmup bars prior to start date for indicator initialization.
-    exec_mode: Execution mode ('close' or 'next_open').
+    exec_mode: Execution mode ('next_vwap' or 'next_open').
     fin_lookback_days: Lookback window in calendar days for financial data history.
 
   Returns:
@@ -793,7 +794,7 @@ def main():
   req, msd_host, output, fee = parse_args()
   starts = getattr(req, "starts", None)
   warmup_bars = getattr(req, "warmup_bars", 0)
-  exec_mode = getattr(req, "exec_mode", "close")
+  exec_mode = validate_exec_mode(getattr(req, "exec_mode", DEFAULT_EXEC_MODE))
   fin_lookback_days = getattr(req, "fin_lookback_days", None)
   holdout = getattr(req, "holdout", None)
   show_summary = getattr(req, "summary", False)

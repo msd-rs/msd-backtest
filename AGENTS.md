@@ -94,7 +94,7 @@
   - `factor/`：因子评估子系统（Agent-First 单因子/多因子检验与表达式引擎）
     - `factor.py`：因子基类 `Factor`、动态加载、AST 反模式检查与动态因果性探针
     - `expr.py`：基于 `alpha.lang` 的 `ExpressionFactor`、`PanelExecContext`（WorldQuant BRAIN 规范 + WQ101/GTJA191 方言兼容）与依赖自动推断
-    - `returns.py`：前瞻总收益与 A 股可交易性掩码（停牌/涨停/次新过滤，`next_open`/`open_close`/`close`）
+    - `returns.py`：前瞻总收益与 A 股可交易性掩码（停牌/分模式涨跌停/次新过滤，`next_vwap`/`next_open`/`open_close`）
     - `preprocess.py`：截面去极值（MAD/Sigma/分位）、标准化与 FWL 行业/市值中性化
     - `metrics.py` & `evaluator.py`：IC/RankIC（含 Newey-West t 值）、Tranche 分层收益、单调性、换手半衰期、分年度/Holdout/分行业与相关性矩阵
     - `report.py` & `overview.py`：Markdown/JSON/CSV/XLSX 报告导出与中文高 DPI 因子全景图

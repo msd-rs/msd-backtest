@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import numpy as np
 import pytest
 from alpha.sim import MarketData, SimConfig, Simulator
@@ -29,7 +30,7 @@ from mbt.factor.factor import Factor
 from mbt.factor.returns import build_tradability_masks
 from mbt.select.panel import Panel
 from mbt.run.report import build_json_report, build_markdown_summary, build_portfolio_report, build_report
-from mbt.server.config import SystemDefaults
+from mbt.server.config import SystemDefaults, load_server_config
 from mbt.shared import (
   apply_price_adjustment,
   compute_limit_masks,
@@ -413,3 +414,54 @@ def test_factor_next_vwap_default_limit_and_benchmark_mid():
   assert rep.entry == "next_vwap"  # type: ignore[union-attr]
   assert rep.primary_ic.rank_ic_mean == pytest.approx(1.0, abs=1e-6)  # type: ignore[union-attr]
   assert rep.primary_quantile.benchmark_nav is not None  # type: ignore[union-attr]
+
+
+def test_load_server_config_migrates_legacy_v1_close(tmp_path, caplog):
+  cfg_path = tmp_path / "server.json"
+  cfg_path.write_text(
+    json.dumps(
+      {
+        "version": 1,
+        "server": {"host": "127.0.0.1", "port": 8765},
+        "defaults": {
+          "exec_mode": "close",
+          "factor_entry": "close",
+          "begin": "2020-01-01",
+        },
+      }
+    ),
+    encoding="utf-8",
+  )
+
+  with caplog.at_level("WARNING"):
+    cfg = load_server_config(tmp_path)
+
+  assert cfg.version == 2
+  assert cfg.defaults.exec_mode == "next_vwap"
+  assert cfg.defaults.factor_entry == "next_vwap"
+  assert cfg.defaults.begin == "2020-01-01"
+  assert any("server.json" in rec.message for rec in caplog.records)
+
+  persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+  assert persisted["version"] == 2
+  assert persisted["defaults"]["exec_mode"] == "next_vwap"
+  assert persisted["defaults"]["factor_entry"] == "next_vwap"
+
+
+def test_load_server_config_v2_rejects_close_with_path(tmp_path):
+  cfg_path = tmp_path / "server.json"
+  cfg_path.write_text(
+    json.dumps(
+      {
+        "version": 2,
+        "server": {"host": "127.0.0.1", "port": 8765},
+        "defaults": {
+          "exec_mode": "close",
+        },
+      }
+    ),
+    encoding="utf-8",
+  )
+
+  with pytest.raises(ValueError, match=r"server\.json.*removed"):
+    load_server_config(tmp_path)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -19,6 +20,9 @@ VALID_FACTOR_ENTRIES = VALID_ENTRY_MODES
 VALID_WINSORIZE = ("none", "mad", "sigma", "percentile")
 VALID_STANDARDIZE = ("none", "zscore", "rank")
 VALID_COMBINE = ("none", "equal_zscore", "equal_rank")
+CURRENT_CONFIG_VERSION = 2
+
+logger = logging.getLogger(__name__)
 
 
 def get_config_dir(override: Path | str | None = None) -> Path:
@@ -293,7 +297,7 @@ class SystemDefaults:
 class ServerConfig:
   """Top-level persisted configuration stored in ``server.json``."""
 
-  version: int = 1
+  version: int = CURRENT_CONFIG_VERSION
   server: ServerListenConfig = dataclasses.field(default_factory=ServerListenConfig)
   defaults: SystemDefaults = dataclasses.field(default_factory=SystemDefaults)
 
@@ -305,7 +309,7 @@ class ServerConfig:
     if not isinstance(srv_raw, dict) or not isinstance(def_raw, dict):
       raise ValueError("Invalid server.json structure: 'server' and 'defaults' must be objects.")
     return cls(
-      version=int(data.get("version", 1)),
+      version=int(data.get("version", CURRENT_CONFIG_VERSION)),
       server=ServerListenConfig.from_dict(srv_raw),
       defaults=SystemDefaults.from_dict(def_raw),
     )
@@ -317,6 +321,49 @@ class ServerConfig:
       "server": self.server.to_dict(),
       "defaults": self.defaults.to_dict(),
     }
+
+
+def _migrate_legacy_config_dict(
+  data: dict[str, Any],
+  cfg_path: Path,
+) -> tuple[dict[str, Any], bool]:
+  """Upgrade legacy persisted server.json dicts in-place-compatible form.
+
+  Only runs on legacy on-disk configs (``version < CURRENT_CONFIG_VERSION``).
+  Direct API and programmatic calls via ``SystemDefaults.from_dict`` remain
+  strictly fail-fast.
+  """
+  raw_version = data.get("version", 1)
+  if (
+    not isinstance(raw_version, int)
+    or isinstance(raw_version, bool)
+    or raw_version >= CURRENT_CONFIG_VERSION
+  ):
+    return data, False
+
+  migrated = dict(data)
+  changes: list[str] = []
+  def_raw = migrated.get("defaults")
+  if isinstance(def_raw, dict):
+    defaults = dict(def_raw)
+    if str(defaults.get("exec_mode") or "").strip() == "close":
+      defaults["exec_mode"] = DEFAULT_EXEC_MODE
+      changes.append(f"defaults.exec_mode: 'close' -> '{DEFAULT_EXEC_MODE}'")
+    if str(defaults.get("factor_entry") or "").strip() == "close":
+      defaults["factor_entry"] = DEFAULT_ENTRY_MODE
+      changes.append(f"defaults.factor_entry: 'close' -> '{DEFAULT_ENTRY_MODE}'")
+    migrated["defaults"] = defaults
+
+  migrated["version"] = CURRENT_CONFIG_VERSION
+  if changes:
+    logger.warning(
+      "Migrated legacy server config '%s' (v%d -> v%d): %s",
+      cfg_path,
+      raw_version,
+      CURRENT_CONFIG_VERSION,
+      ", ".join(changes),
+    )
+  return migrated, True
 
 
 def load_server_config(config_dir: Path | str | None = None) -> ServerConfig:
@@ -338,7 +385,23 @@ def load_server_config(config_dir: Path | str | None = None) -> ServerConfig:
 
   if not isinstance(data, dict):
     raise ValueError(f"Invalid server config root in '{cfg_path}': expected a JSON object.")
-  return ServerConfig.from_dict(data)
+
+  data, migrated = _migrate_legacy_config_dict(data, cfg_path)
+  try:
+    cfg = ServerConfig.from_dict(data)
+  except ValueError as exc:
+    raise ValueError(f"Invalid server config '{cfg_path}': {exc}") from exc
+
+  if migrated:
+    try:
+      save_server_config(cfg, config_dir=config_dir)
+    except OSError as exc:
+      logger.warning(
+        "Could not persist migrated server config '%s': %s",
+        cfg_path,
+        exc,
+      )
+  return cfg
 
 
 def save_server_config(cfg: ServerConfig, config_dir: Path | str | None = None) -> Path:
